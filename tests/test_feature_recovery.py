@@ -289,9 +289,13 @@ class FeatureRecoveryTests(unittest.TestCase):
                 patch.object(recovery, "health", side_effect=check), \
                 patch.object(recovery, "repair_commands", side_effect=lambda component, _: [[component]]), \
                 patch.object(recovery.subprocess, "run", side_effect=run), \
-                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stdout(io.StringIO()) as output, \
+                contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(recovery.repair("all", True), 1)
         self.assertEqual(calls, [["fan"], ["aic"]])
+        self.assertIn("Repair incomplete: 1 component(s) failed or blocked:", output.getvalue())
+        self.assertIn("  fan: Command", output.getvalue())
+        self.assertIn("exit status 9", output.getvalue())
         with recovery.journal() as value:
             self.assertEqual(set(value["features"]), {"fan", "aic"})
 
@@ -345,6 +349,7 @@ class FeatureRecoveryTests(unittest.TestCase):
             self.assertEqual(recovery.repair("all", True), 1)
         commands.assert_not_called()
         self.assertNotIn("completed successfully", output.getvalue())
+        self.assertIn("  ram: Unverified RAM state", output.getvalue())
 
     def test_unknown_storage_still_blocks_dependent_repairs(self):
         self.write_features({"storage": record(), "fan": record()})

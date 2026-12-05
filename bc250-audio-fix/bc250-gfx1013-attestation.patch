@@ -12,8 +12,7 @@ GPL-2.0-only.
 
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
-@@ -148,6 +148,17 @@ enum AMDGPU_DEBUG_MASK {
- 	AMDGPU_DEBUG_ENABLE_CE_CS = BIT(10)
+@@ -149,6 +149,17 @@ enum AMDGPU_DEBUG_MASK {
  };
  
 +static char bc250_gfx1013_fix[] =
@@ -30,3 +29,4 @@ GPL-2.0-only.
  unsigned int amdgpu_vram_limit = UINT_MAX;
  int amdgpu_vis_vram_limit;
  int amdgpu_gart_size = -1; /* auto */
+ int amdgpu_gtt_size = -1; /* auto */

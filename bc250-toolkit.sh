@@ -289,7 +289,7 @@ install_audio_fix() {
 choose_dcn201_display_patches() {
     local answer
     require_terminal
-    printf '%s' "${CB}Include experimental DSC and HDMI 2.1 PCON support on kernel 7.2? This may cause display instability. [y/N] ${C0}"
+    printf '%s' "${CB}Include experimental DSC and HDMI 2.1 PCON support on kernels 7.2 and 7.3? This may cause display instability. [y/N] ${C0}"
     IFS= read -r answer
     case "$answer" in
         y|Y|yes|YES)

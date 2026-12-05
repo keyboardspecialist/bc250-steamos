@@ -98,56 +98,89 @@ if [ -f "$FULL_BUILD_REQUIRED" ]; then
     git --git-dir="$GITDIR" --work-tree="$TREE" checkout -qf "$FULLSHA"
 fi
 
-step "configure from the running kernel (runbook step 4)"
 cd "$TREE"
-
-step "apply host-tool compatibility patches"
-LIBBPF_PATCH=$HERE/bc250-libbpf-c23-const.patch
-if patch -p1 -R --dry-run -s -f < "$LIBBPF_PATCH" >/dev/null 2>&1; then
-    echo "libbpf C23 compatibility fix already upstream or applied; no backport needed"
-elif patch -p1 --dry-run -s -f < "$LIBBPF_PATCH" >/dev/null 2>&1; then
-    patch -p1 -s < "$LIBBPF_PATCH"
-    echo "libbpf C23 const-correctness patch applied"
-else
-    die_tree_drift "libbpf C23 const-correctness patch neither applies nor reverses cleanly — tree has drifted"
-fi
-
-zcat /proc/config.gz > .config.running
-cp .config.running .config
-make olddefconfig
-grep -q '^CONFIG_SCHED_CLASS_EXT=y' .config \
-    || die "CONFIG_SCHED_CLASS_EXT lost in olddefconfig — pahole/BTF problem (see README): refusing to build an ABI-incompatible module"
-echo "CONFIG_SCHED_CLASS_EXT=y survived olddefconfig"
-
-step "pin the release string (runbook step 5a)"
 BASE=$(make -s kernelversion)
 [[ "$REL" == "$BASE"* ]] || die "running kernel '$REL' does not start with tree version '$BASE' — wrong source tree"
-MIDDLE=${REL#"$BASE"}       # e.g. -1-neptune-616-g<sha>
-MIDDLE=${MIDDLE%-g"$SHA"}   # e.g. -1-neptune-616
-rm -f localversion.10-pkgrel localversion.20-pkgname
-if [[ "$MIDDLE" == *-neptune-616 ]]; then
-    # match the Arch packaging's file split (cosmetic — setlocalversion just
-    # concatenates localversion* in lexical order)
-    echo "${MIDDLE%-neptune-616}" > localversion.10-pkgrel
-    echo "-neptune-616"           > localversion.20-pkgname
-elif [ -n "$MIDDLE" ]; then
-    echo "$MIDDLE" > localversion.10-pkgrel
+OUT=$(mktemp -d)
+trap 'rm -rf "$OUT"' EXIT
+KBUILD_TREE=$TREE
+MODULE_DIR=drivers/gpu/drm/amd/amdgpu
+
+if [[ "$BASE" == 7.3.* ]] && [ "$PREPARE_ONLY" = 0 ] && [ ! -f "$FULL_BUILD_REQUIRED" ]; then
+    # Valve's 7.3 kernel enables Rust. Re-running olddefconfig without its
+    # Rust toolchain drops running-kernel options. Use the exact preconfigured
+    # Valve headers for the C module build instead of regenerating its ABI.
+    step "prepare exact Valve Kbuild headers"
+    [[ "$REL" =~ ^(.+)-([^-]+)-neptune-([0-9]+)-g[0-9a-f]+$ ]] \
+        || die "cannot derive headers package for $REL"
+    PKGVER=${BASH_REMATCH[1]//-/.}
+    HDRPKG=linux-neptune-${BASH_REMATCH[3]}-headers-$PKGVER-${BASH_REMATCH[2]}-x86_64.pkg.tar.zst
+    MEMBER=usr/lib/modules/$REL/build
+    [ -f "$HERE/$HDRPKG" ] || die "missing $HDRPKG — run fetch-sources.sh first"
+    tar --zstd -xf "$HERE/$HDRPKG" -C "$OUT" "$MEMBER" \
+        || die "could not extract exact Kbuild headers from $HDRPKG"
+    KBUILD_TREE=$OUT/$MEMBER
+    [ "$(cat "$KBUILD_TREE/include/config/kernel.release")" = "$REL" ] \
+        || die "headers target a different kernel release"
+    zcat /proc/config.gz > "$OUT/running.config"
+    cmp -s "$OUT/running.config" "$KBUILD_TREE/.config" \
+        || die "headers configuration differs from the running kernel"
+    cmp -s Module.symvers "$KBUILD_TREE/Module.symvers" \
+        || die "headers Module.symvers differs from the fetched symbol table"
+    # AMDGPU's trace headers refer to drivers/gpu/drm/amd relative to
+    # include/trace/define_trace.h. Supply the matching patched source there.
+    mv "$KBUILD_TREE/drivers/gpu/drm/amd" "$OUT/amd-header-skeleton"
+    ln -s "$TREE/drivers/gpu/drm/amd" "$KBUILD_TREE/drivers/gpu/drm/amd"
+    MODULE_DIR=$TREE/$MODULE_DIR
+    echo "Exact kernel release, config and symbol table verified: $REL"
+else
+    step "configure from the running kernel (runbook step 4)"
+    step "apply host-tool compatibility patches"
+    LIBBPF_PATCH=$HERE/bc250-libbpf-c23-const.patch
+    if patch -p1 -R --dry-run -s -f < "$LIBBPF_PATCH" >/dev/null 2>&1; then
+        echo "libbpf C23 compatibility fix already upstream or applied; no backport needed"
+    elif patch -p1 --dry-run -s -f < "$LIBBPF_PATCH" >/dev/null 2>&1; then
+        patch -p1 -s < "$LIBBPF_PATCH"
+        echo "libbpf C23 const-correctness patch applied"
+    else
+        die_tree_drift "libbpf C23 const-correctness patch neither applies nor reverses cleanly — tree has drifted"
+    fi
+
+    zcat /proc/config.gz > .config.running
+    cp .config.running .config
+    make olddefconfig
+    grep -q '^CONFIG_SCHED_CLASS_EXT=y' .config \
+        || die "CONFIG_SCHED_CLASS_EXT lost in olddefconfig — pahole/BTF problem (see README): refusing to build an ABI-incompatible module"
+    echo "CONFIG_SCHED_CLASS_EXT=y survived olddefconfig"
+
+    step "pin the release string (runbook step 5a)"
+    MIDDLE=${REL#"$BASE"}       # e.g. -1-neptune-616-g<sha>
+    MIDDLE=${MIDDLE%-g"$SHA"}   # e.g. -1-neptune-616
+    rm -f localversion.10-pkgrel localversion.20-pkgname
+    if [[ "$MIDDLE" == *-neptune-616 ]]; then
+        # match the Arch packaging's file split (cosmetic — setlocalversion just
+        # concatenates localversion* in lexical order)
+        echo "${MIDDLE%-neptune-616}" > localversion.10-pkgrel
+        echo "-neptune-616"           > localversion.20-pkgname
+    elif [ -n "$MIDDLE" ]; then
+        echo "$MIDDLE" > localversion.10-pkgrel
+    fi
+    KREL=$(make -s kernelrelease)
+    [ "$KREL" = "$REL" ] || die "kernelrelease '$KREL' != running '$REL' — localversion pinning failed"
+    echo "kernelrelease matches: $KREL"
+
+    if [ -f "$FULL_BUILD_REQUIRED" ]; then
+        CONFIG_DRIFT=$(scripts/diffconfig .config.running .config) \
+            || die "could not compare the running and prepared kernel configs"
+        [ -z "$CONFIG_DRIFT" ] \
+            || die "olddefconfig changed the running kernel configuration; refusing an ABI-uncertain full build: $CONFIG_DRIFT"
+    fi
+    rm -f .config.running
+    CONFIG_HASH=$(sha256sum .config | awk '{print $1}')
+    FINGERPRINT=$(printf '%s\n%s\n%s\n' "$REL" "$FULLSHA" "$CONFIG_HASH")
 fi
-KREL=$(make -s kernelrelease)
-[ "$KREL" = "$REL" ] || die "kernelrelease '$KREL' != running '$REL' — localversion pinning failed"
-echo "kernelrelease matches: $KREL"
 
 step "Module.symvers (runbook step 6)"
-if [ -f "$FULL_BUILD_REQUIRED" ]; then
-    CONFIG_DRIFT=$(scripts/diffconfig .config.running .config) \
-        || die "could not compare the running and prepared kernel configs"
-    [ -z "$CONFIG_DRIFT" ] \
-        || die "olddefconfig changed the running kernel configuration; refusing an ABI-uncertain full build: $CONFIG_DRIFT"
-fi
-rm -f .config.running
-CONFIG_HASH=$(sha256sum .config | awk '{print $1}')
-FINGERPRINT=$(printf '%s\n%s\n%s\n' "$REL" "$FULLSHA" "$CONFIG_HASH")
-
 verify_symvers() {
     [ -s Module.symvers ] || return 1
     awk -F '\t' '
@@ -243,7 +276,7 @@ fi
 
 step "select kernel patch variants (runbook step 7)"
 # SteamOS 3.8.x needs the DCN 2.01 clock-manager selection backport. Kernel
-# 6.18 needs only the stable-tagged Cyan Skillfish DP-audio quirk. Valve's 7.2
+# 6.18 needs only the stable-tagged Cyan Skillfish DP-audio quirk. Valve's 7.2/7.3
 # tree needs neither audio fix, but retains the 6.18 KFD API and needs metrics
 # patches with context adjusted for its refactored feature table. Experimental
 # DCN201 DSC/PCON support is included only after an explicit risk acknowledgement.
@@ -268,7 +301,7 @@ case "$BASE" in
         EIGHT_CORE_PATCH=$HERE/bc250-cyan-skillfish-8core-metrics-6.18.patch
         KFD_RUNLIST_PATCH=$HERE/bc250-kfd-flush-by-runlist-6.18.patch
         ;;
-    7.2.*)
+    7.2.*|7.3.*)
         CLOCK_PATCH=
         AUDIO_PATCH=
         METRICS_PATCH=$HERE/bc250-cyan-skillfish-gpu-telemetry-7.2.patch
@@ -339,7 +372,7 @@ case "$BASE" in
         GFXCLK_SOURCE_SHA=ceea0e99e1439077dde4abe28308c0191ef6ccf43ec3eb5663a7762c830ab4c4
         SCLK_SOURCE_SHA=4eb9a1e6b0647a4afaa405e95ee8f7df87cb09fffe13da9ca539261bc19afc7c
         ;;
-    7.2.*)
+    7.2.*|7.3.*)
         TELEMETRY_SOURCE_SHA=75ed9922d4f7358f19ea685e85ab1840a7cfa60d2c0fa57008f40bda3a5cc186
         GFXCLK_SOURCE_SHA=6d9acefc8ce3cd29d358618bc791449ce76eddac1b6cd0dad309bb7a2977120f
         SCLK_SOURCE_SHA=30aa04491228eec97d4c9e0811342fb754ee4991a432fc527bf819bc25be8255
@@ -530,7 +563,7 @@ if [ -n "$PCON_PATCH" ]; then
     else
         die_tree_drift "DCN201 PCON HDMI 2.1 patch does not apply"
     fi
-elif [[ "$BASE" == 7.2.* ]] && grep -qF 'dp_hdmi21_pcon_support = true' "$PCON_SOURCE"; then
+elif [[ "$BASE" == 7.2.* || "$BASE" == 7.3.* ]] && grep -qF 'dp_hdmi21_pcon_support = true' "$PCON_SOURCE"; then
     die_tree_drift "DCN201 PCON HDMI 2.1 support is present without --acknowledge-dcn201-display-risk; clean the tree before a stable build"
 else
     echo "unstable DCN201 DP-HDMI 2.1 PCON support not selected"
@@ -547,31 +580,31 @@ if [ -n "$DSC_PATCH" ]; then
     else
         die_tree_drift "DCN201 DSC patch does not apply"
     fi
-elif [[ "$BASE" == 7.2.* ]] && grep -qF 'dcn20_dsc_create' "$DSC_SOURCE"; then
+elif [[ "$BASE" == 7.2.* || "$BASE" == 7.3.* ]] && grep -qF 'dcn20_dsc_create' "$DSC_SOURCE"; then
     die_tree_drift "DCN201 DSC support is present without --acknowledge-dcn201-display-risk; clean the tree before a stable build"
 else
     echo "unstable DCN201 DSC support not selected"
 fi
 
 step "modules_prepare + config re-verify (runbook step 7)"
-make -j"$(nproc)" modules_prepare
-grep -q '^#define CONFIG_SCHED_CLASS_EXT 1' include/generated/autoconf.h \
+if [ "$KBUILD_TREE" = "$TREE" ]; then
+    make -j"$(nproc)" modules_prepare
+fi
+grep -q '^#define CONFIG_SCHED_CLASS_EXT 1' "$KBUILD_TREE/include/generated/autoconf.h" \
     || die "CONFIG_SCHED_CLASS_EXT missing from autoconf.h after modules_prepare — syncconfig rewrote the config behind your back; check pahole"
-grep -qF "\"$REL\"" include/generated/utsrelease.h \
+grep -qF "\"$REL\"" "$KBUILD_TREE/include/generated/utsrelease.h" \
     || die "utsrelease.h does not carry $REL — vermagic would be wrong"
 echo "autoconf.h and utsrelease.h verified"
 
 step "build amdgpu (runbook step 7)"
 # unconditional clean: syncconfig can regenerate auto.conf without touching
 # the include/config/ stamp files, so stale objects would NOT rebuild (README)
-make M=drivers/gpu/drm/amd/amdgpu clean
-make -j"$(nproc)" M=drivers/gpu/drm/amd/amdgpu modules
+make -C "$KBUILD_TREE" M="$MODULE_DIR" clean
+make -C "$KBUILD_TREE" -j"$(nproc)" M="$MODULE_DIR" modules
 KO=drivers/gpu/drm/amd/amdgpu/amdgpu.ko
 [ -f "$KO" ] || die "build produced no $KO"
 
 step "package + verify (runbook step 8)"
-OUT=$(mktemp -d)
-trap 'rm -rf "$OUT"' EXIT
 cp "$KO" "$OUT/amdgpu.ko"
 strip --strip-debug "$OUT/amdgpu.ko"
 zstd -19 -q -f "$OUT/amdgpu.ko" -o "$OUT/amdgpu.ko.zst"

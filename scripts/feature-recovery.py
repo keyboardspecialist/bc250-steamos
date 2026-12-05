@@ -260,16 +260,16 @@ def repair(requested, yes):
         if input("Repair only the listed repairable features? [y/N] ").lower() not in {"y", "yes"}:
             print("Cancelled.")
             return 0
-    failed = False
+    failures = {}
     manual_skipped = 0
-    for component, state, _ in rows:
+    for component, state, reason in rows:
         if state == "manual" and component != "storage":
             # Unsupported automatic replay is deliberately skipped, not a
             # failed repair. The plan still exposes its lifecycle for review.
             manual_skipped += 1
             continue
         if state in {"blocked", "manual"}:
-            failed = True
+            failures[component] = reason
             if component == "storage":
                 print("Storage health is unknown; no dependent repairs were attempted.", file=sys.stderr)
                 break
@@ -291,25 +291,30 @@ def repair(requested, yes):
                 print(f"{component}: {current}: {reason}", flush=True)
                 continue
             if current != "repair":
-                raise ValueError("State changed; review a fresh repair plan")
+                raise ValueError(f"State changed to {current}: {reason} Review a fresh repair plan.")
+            print(f"{component}: repairing: {reason}", flush=True)
             for command in repair_commands(component, current_record):
                 subprocess.run(command, check=True)
             current, reason = health(component, current_record, inventory(), allow_privileged=True)
             print(f"{component}: {current}: {reason}", flush=True)
             if current not in {"healthy", "reboot"}:
-                raise ValueError("Post-repair health checks did not pass")
+                raise ValueError(f"Post-repair health checks did not pass: {reason}")
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             print(f"{component}: repair failed: {error}", file=sys.stderr)
-            failed = True
+            failures[component] = str(error)
             if component == "storage":
                 print("Storage repair failed; no dependent repairs were attempted.", file=sys.stderr)
                 break
     if manual_skipped:
         print(f"Skipped {manual_skipped} manual-only feature(s); review their component status separately.")
-    if not failed:
+    if failures:
+        print(f"Repair incomplete: {len(failures)} component(s) failed or blocked:")
+        for component, reason in failures.items():
+            print(f"  {component}: {reason}")
+    else:
         print("Supported repair checks completed successfully.")
     print("Repair never replays CMOS, CPU/GPU unlocks, overclocks or game DLL injection. Reboot when indicated.")
-    return int(failed)
+    return int(bool(failures))
 
 
 def main():

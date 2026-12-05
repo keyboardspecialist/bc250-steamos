@@ -33,7 +33,7 @@ its host toolchain. Install and uninstall also request sudo for privileged
 steps. Uninstall preserves source, downloads, and build output.
 
 The acknowledgement option adds experimental DCN201 DSC and HDMI 2.1 PCON
-support on kernel 7.2. It may cause display instability and is omitted by default.
+support on kernels 7.2 and 7.3. It may cause display instability and is omitted by default.
 EOF
 }
 

@@ -835,7 +835,7 @@ int main(void) {
         self.assertIn("AUDIO_PATCH=$HERE/0002-bc250-audio.patch", builder)
         self.assertNotIn("bc250-dp-audio-clock-6.18.patch", builder)
         self.assertIn("superseded blanket DPREF", builder)
-        kernel_72 = builder[builder.index("    7.2.*)") :]
+        kernel_72 = builder[builder.index("    7.2.*|7.3.*)") :]
         kernel_72 = kernel_72[: kernel_72.index("        ;;")]
         self.assertIn("CLOCK_PATCH=", kernel_72)
         self.assertIn("AUDIO_PATCH=", kernel_72)
@@ -894,12 +894,12 @@ int main(void) {
         self.assertIn(EIGHT_CORE_METRICS_PATCH.name, builder)
         self.assertIn(EIGHT_CORE_METRICS_616_PATCH.name, builder)
         self.assertIn(EIGHT_CORE_METRICS_618_PATCH.name, builder)
-        for kernel, variant in (
-            ("6.16", EIGHT_CORE_METRICS_616_PATCH.name),
-            ("6.18", EIGHT_CORE_METRICS_618_PATCH.name),
-            ("7.2", EIGHT_CORE_METRICS_PATCH.name),
+        for pattern, variant in (
+            ("6.16.*", EIGHT_CORE_METRICS_616_PATCH.name),
+            ("6.18.*", EIGHT_CORE_METRICS_618_PATCH.name),
+            ("7.2.*|7.3.*", EIGHT_CORE_METRICS_PATCH.name),
         ):
-            case_block = builder[builder.index(f"    {kernel}.*)") :]
+            case_block = builder[builder.index(f"    {pattern})") :]
             case_block = case_block[: case_block.index("        ;;")]
             self.assertIn(f"EIGHT_CORE_PATCH=$HERE/{variant}", case_block)
         self.assertIn("bc250-amdgpu-ttm-null-page-guard.patch", builder)

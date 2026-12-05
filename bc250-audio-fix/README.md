@@ -55,7 +55,7 @@ The libbpf C23 backport is already upstream in the inspected Valve 6.18.53 and
 7.2.7 sources and is skipped there. It remains available for older supported
 kernels; the kernel's own libbpf is still built when Kbuild needs it.
 
-Kernel 7.2 can also build experimental DCN201 DSC and HDMI 2.1 PCON support for
+Kernels 7.2 and 7.3 can also build experimental DCN201 DSC and HDMI 2.1 PCON support for
 4K at 120 Hz. It is omitted by default because it may cause display instability.
 The exact acknowledgement is required for both build and install:
 
@@ -73,6 +73,12 @@ artifact directly also requires `install.sh --acknowledge-dcn201-display-risk`.
 | 3.8.x | `linux-neptune-616` | [`bc250-dp-audio-clock-6.16.patch`](bc250-dp-audio-clock-6.16.patch) and [`0002-bc250-audio.patch`](0002-bc250-audio.patch) |
 | 3.9.x | `linux-neptune-618` | [`0002-bc250-audio.patch`](0002-bc250-audio.patch) |
 | Valve 7.2 integration | `7.2` | No DisplayPort audio patch required; experimental DSC/HDMI 2.1 PCON is opt-in |
+| Valve 7.3 integration | `7.3` | Same driver patch composition as 7.2; build against exact prepared Valve headers when available |
+
+Valve's 7.3 kernel enables Rust. The AMDGPU build uses the matching downloaded
+headers package rather than regenerating the kernel configuration without a
+Rust toolchain. The package's release, configuration and symbol table must
+match the running kernel and fetched symbols.
 
 All supported versions apply the Cyan Skillfish telemetry patches. They preserve
 the firmware's published metrics-table transfer size, query and validate the
@@ -115,15 +121,15 @@ override.
 | `bc250-cyan-skillfish-gpu-telemetry.patch` / `-7.2.patch` | Apply bounded GC activity sampling while retaining `SmuMetrics_t` |
 | `bc250-cyan-skillfish-gfxclk.patch` / `-7.2.patch` | Apply range-checked direct SMU GFX-clock reporting |
 | `bc250-cyan-skillfish-sclk-range.patch` | Widen the kernel SCLK interface to 350-2230 MHz |
-| `bc250-cyan-skillfish-8core-metrics-6.16.patch` / `-6.18.patch` / base patch for 7.2 | Decode the widened Robin 1/3 eight-core metrics ABI using each kernel's allocation and power-sensor APIs |
+| `bc250-cyan-skillfish-8core-metrics-6.16.patch` / `-6.18.patch` / base patch for 7.2 and 7.3 | Decode the widened Robin 1/3 eight-core metrics ABI using each kernel's allocation and power-sensor APIs |
 | `bc250-amdgpu-ttm-null-page-guard.patch` | Safely clean up partially populated TTM page vectors |
 | `0001-gfx1013-mmio-pasid-route.patch` | Route GFX1013 PASID invalidation through MMIO |
 | `0002-gfx1013-compute-gfxoff-guard.patch` | Manage GFXOFF across the BC-250 compute lifecycle |
 | `0003-gfx1013-scoped-pasid-type0.patch` | Scope type-0 invalidation to the GFX1013 PASID path |
 | `bc250-gfx1013-attestation.patch` | Expose the loaded repair commit as a read-only module parameter |
-| `bc250-kfd-flush-by-runlist-6.16.patch` / `6.18.patch` | Add the opt-in BC-250 KFD HWS runlist TLB flush; 7.2 retains the 6.18 patch API |
-| `bc250-dcn201-pcon-hdmi21.patch` | Opt-in DP-to-HDMI 2.1 PCON support on DCN201 for kernel 7.2 |
-| `bc250-dcn201-dsc-enable.patch` | Opt-in DSC resources on DCN201 for kernel 7.2 |
+| `bc250-kfd-flush-by-runlist-6.16.patch` / `6.18.patch` | Add the opt-in BC-250 KFD HWS runlist TLB flush; 7.2 and 7.3 retain the 6.18 patch API |
+| `bc250-dcn201-pcon-hdmi21.patch` | Opt-in DP-to-HDMI 2.1 PCON support on DCN201 for kernels 7.2 and 7.3 |
+| `bc250-dcn201-dsc-enable.patch` | Opt-in DSC resources on DCN201 for kernels 7.2 and 7.3 |
 
 The SCLK and TTM changes are adapted from the stable `linux-cachyos` patch set
 in [`MastaG/linux-cachyos-bc250`](https://github.com/MastaG/linux-cachyos-bc250/tree/main/patches/linux-cachyos).
@@ -132,7 +138,7 @@ The kernel SCLK interface and toolkit governor use the same conservative
 
 The KFD runlist workaround is adapted from the stable `linux-cachyos` patch set
 in the same repository. Separate 6.16 and 6.18 variants account for the KFD TLB
-flush API change; Valve 7.2 retains the 6.18 API. They are applied with zero
+flush API change; Valve 7.2 and 7.3 retain the 6.18 API. They are applied with zero
 fuzz.
 
 The GFX1013 series is fetched from
