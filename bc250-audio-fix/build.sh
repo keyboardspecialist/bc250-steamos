@@ -105,9 +105,15 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 KBUILD_TREE=$TREE
 MODULE_DIR=drivers/gpu/drm/amd/amdgpu
+zcat /proc/config.gz > "$OUT/running.config"
+RUST_CONFIGURED=0
+if grep -qx 'CONFIG_RUST=y' "$OUT/running.config"; then
+    RUST_CONFIGURED=1
+fi
 
-if [[ "$BASE" == 7.3.* ]] && [ "$PREPARE_ONLY" = 0 ] && [ ! -f "$FULL_BUILD_REQUIRED" ]; then
-    # Valve's 7.3 kernel enables Rust. Re-running olddefconfig without its
+if [ "$PREPARE_ONLY" = 0 ] && [ ! -f "$FULL_BUILD_REQUIRED" ] \
+    && [[ "$BASE" == 7.3.* || ( "$BASE" == 7.2.* && "$RUST_CONFIGURED" = 1 ) ]]; then
+    # Recent Valve kernels enable Rust. Re-running olddefconfig without its
     # Rust toolchain drops running-kernel options. Use the exact preconfigured
     # Valve headers for the C module build instead of regenerating its ABI.
     step "prepare exact Valve Kbuild headers"
@@ -122,7 +128,6 @@ if [[ "$BASE" == 7.3.* ]] && [ "$PREPARE_ONLY" = 0 ] && [ ! -f "$FULL_BUILD_REQU
     KBUILD_TREE=$OUT/$MEMBER
     [ "$(cat "$KBUILD_TREE/include/config/kernel.release")" = "$REL" ] \
         || die "headers target a different kernel release"
-    zcat /proc/config.gz > "$OUT/running.config"
     cmp -s "$OUT/running.config" "$KBUILD_TREE/.config" \
         || die "headers configuration differs from the running kernel"
     cmp -s Module.symvers "$KBUILD_TREE/Module.symvers" \
@@ -134,6 +139,12 @@ if [[ "$BASE" == 7.3.* ]] && [ "$PREPARE_ONLY" = 0 ] && [ ! -f "$FULL_BUILD_REQU
     MODULE_DIR=$TREE/$MODULE_DIR
     echo "Exact kernel release, config and symbol table verified: $REL"
 else
+    if [ "$RUST_CONFIGURED" = 1 ]; then
+        step "restore Rust build prerequisites"
+        "$HERE/ensure-build-prereqs.sh" --rust
+        make rustavailable \
+            || die "Rust toolchain cannot build the running kernel configuration"
+    fi
     step "configure from the running kernel (runbook step 4)"
     step "apply host-tool compatibility patches"
     LIBBPF_PATCH=$HERE/bc250-libbpf-c23-const.patch
@@ -146,11 +157,15 @@ else
         die_tree_drift "libbpf C23 const-correctness patch neither applies nor reverses cleanly — tree has drifted"
     fi
 
-    zcat /proc/config.gz > .config.running
+    cp "$OUT/running.config" .config.running
     cp .config.running .config
     make olddefconfig
     grep -q '^CONFIG_SCHED_CLASS_EXT=y' .config \
         || die "CONFIG_SCHED_CLASS_EXT lost in olddefconfig — pahole/BTF problem (see README): refusing to build an ABI-incompatible module"
+    if [ "$RUST_CONFIGURED" = 1 ]; then
+        grep -qx 'CONFIG_RUST=y' .config \
+            || die "CONFIG_RUST lost in olddefconfig — refusing to build an ABI-incompatible module"
+    fi
     echo "CONFIG_SCHED_CLASS_EXT=y survived olddefconfig"
 
     step "pin the release string (runbook step 5a)"
@@ -169,11 +184,11 @@ else
     [ "$KREL" = "$REL" ] || die "kernelrelease '$KREL' != running '$REL' — localversion pinning failed"
     echo "kernelrelease matches: $KREL"
 
-    if [ -f "$FULL_BUILD_REQUIRED" ]; then
+    if [ -f "$FULL_BUILD_REQUIRED" ] || [ "$RUST_CONFIGURED" = 1 ]; then
         CONFIG_DRIFT=$(scripts/diffconfig .config.running .config) \
             || die "could not compare the running and prepared kernel configs"
         [ -z "$CONFIG_DRIFT" ] \
-            || die "olddefconfig changed the running kernel configuration; refusing an ABI-uncertain full build: $CONFIG_DRIFT"
+            || die "olddefconfig changed the running kernel configuration; refusing an ABI-uncertain source build: $CONFIG_DRIFT"
     fi
     rm -f .config.running
     CONFIG_HASH=$(sha256sum .config | awk '{print $1}')

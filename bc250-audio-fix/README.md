@@ -28,6 +28,12 @@ package, it builds the exact kernel source completely to generate the missing
 symbol inventory. That fallback can take hours and requires about 40 GiB of free
 temporary space.
 
+When a source build needs to recreate a Rust-enabled kernel configuration
+(including the automatic headerless fallback), it restores `rust`, `rust-src`
+and `rust-bindgen` from the installed SteamOS repositories before running
+Kconfig. The kernel's `rustavailable` check and exact configuration comparison
+must pass; mismatched compiler or bindgen versions remain a build error.
+
 ### Build dependencies after a SteamOS update
 
 Dependencies follow the installed `pacman-conf --repo-list` configuration. For
@@ -75,10 +81,10 @@ artifact directly also requires `install.sh --acknowledge-dcn201-display-risk`.
 | Valve 7.2 integration | `7.2` | No DisplayPort audio patch required; experimental DSC/HDMI 2.1 PCON is opt-in |
 | Valve 7.3 integration | `7.3` | Same driver patch composition as 7.2; build against exact prepared Valve headers when available |
 
-Valve's 7.3 kernel enables Rust. The AMDGPU build uses the matching downloaded
-headers package rather than regenerating the kernel configuration without a
-Rust toolchain. The package's release, configuration and symbol table must
-match the running kernel and fetched symbols.
+Valve's recent 7.2 and 7.3 kernels enable Rust. When exact prepared headers are
+available, the AMDGPU build uses those rather than regenerating the kernel
+configuration. The package's release, configuration and symbol table must match
+the running kernel and fetched symbols.
 
 All supported versions apply the Cyan Skillfish telemetry patches. They preserve
 the firmware's published metrics-table transfer size, query and validate the
