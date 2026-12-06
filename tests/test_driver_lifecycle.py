@@ -536,6 +536,34 @@ class DriverLifecycleTests(unittest.TestCase):
         self.assertNotIn("pacman -Sy", installer)
         self.assertIn("temporary Ethernet/USB tethering", helper)
 
+    def test_aic_interrupted_helper_install_preserves_existing_file(self):
+        installer = AIC_INSTALLER.read_text(encoding="utf-8")
+        function = installer[installer.index("atomic_install() {"):
+                             installer.index("repair_kernel_cache_ownership() {")]
+        function = function.replace("-o root -g root ", "")
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            target = Path(directory) / "helper"
+            target.write_text("previous helper\n")
+            source.touch()
+            harness = function + '\nlog() { :; }\natomic_install "$1" "$2" 0755'
+            command = ["bash", "-c", harness, "bash", str(source), str(target)]
+            self.assertNotEqual(subprocess.run(command).returncode, 0)
+            self.assertEqual(target.read_text(), "previous helper\n")
+            source.write_text("new helper\n")
+            failed_sync = command.copy()
+            failed_sync[2] = "sync() { return 1; }\n" + harness
+            self.assertNotEqual(subprocess.run(failed_sync).returncode, 0)
+            self.assertEqual(target.read_text(), "previous helper\n")
+            subprocess.run(command, check=True)
+            self.assertEqual(target.read_text(), "new helper\n")
+            self.assertTrue(os.access(target, os.X_OK))
+            self.assertEqual(set(Path(directory).iterdir()), {source, target})
+
+        flush = 'sync -f "$ROOT_DATA_DIR" /etc "/usr/lib/modules/$KREL"'
+        reload = installer.index('modprobe -r "$module"', installer.index(flush))
+        self.assertLess(installer.index(flush), reload)
+
     def test_aic_zlp_boot_detection_accepts_both_vendors_only(self):
         helper = AIC_HELPER.read_text(encoding="utf-8")
         function = helper[helper.index("zlp_target_present() {") :

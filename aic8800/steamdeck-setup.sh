@@ -64,7 +64,7 @@ runtime_artifact_present() {
 }
 
 show_status() {
-    local failed=0 state module_dir
+    local failed=0 state module_dir module_stage
 
     if ! runtime_artifact_present; then
         log "state: not-installed"
@@ -75,13 +75,14 @@ show_status() {
     fi
 
     module_dir="/usr/lib/modules/$KREL/updates/aic8800"
-    if [ -f "$module_dir/aic_load_fw.ko" ] \
-       && [ -f "$module_dir/aic8800_fdrv.ko" ] \
-       && [ -f "$module_dir/aic_zlp_quirk.ko" ]; then
+    module_stage="$AIC_DATA_DIR/modules/$KREL"
+    if [ -s "$module_dir/aic_load_fw.ko" ] \
+       && [ -s "$module_dir/aic8800_fdrv.ko" ] \
+       && [ -s "$module_dir/aic_zlp_quirk.ko" ]; then
         state=installed
-    elif [ -f "$AIC_DATA_DIR/modules/$KREL/aic_load_fw.ko" ] \
-         && [ -f "$AIC_DATA_DIR/modules/$KREL/aic8800_fdrv.ko" ] \
-         && [ -f "$AIC_DATA_DIR/modules/$KREL/aic_zlp_quirk.ko" ]; then
+    elif [ -s "$module_stage/aic_load_fw.ko" ] \
+         && [ -s "$module_stage/aic8800_fdrv.ko" ] \
+         && [ -s "$module_stage/aic_zlp_quirk.ko" ]; then
         state=staged
     else
         state=missing
@@ -108,16 +109,42 @@ show_status() {
     fi
     log "Bluetooth ZLP quirk: $state"
 
-    if [ -f "$SERVICE_UNIT" ] && [ -x "$ROOT_HELPER" ] \
-       && [ -f "$ROOT_SOURCE/Makefile" ] \
+    if [ -s "$SERVICE_UNIT" ] \
        && command -v systemctl >/dev/null 2>&1 \
        && systemctl is-enabled aic8800-modules.service >/dev/null 2>&1; then
-        state=enabled
+        if [ ! -s "$ROOT_HELPER" ] || [ ! -x "$ROOT_HELPER" ] \
+           || [ ! -s "$ROOT_SOURCE/Makefile" ]; then
+            state=incomplete
+            failed=1
+        elif systemctl is-failed --quiet aic8800-modules.service; then
+            state=failed
+            failed=1
+        else
+            state=enabled
+        fi
     else
         state=disabled
         failed=1
     fi
     log "repair service: $state"
+
+    if [ -d "$module_stage" ]; then
+        if [ -s "$module_stage/aic_load_fw.ko" ] \
+           && [ -s "$module_stage/aic8800_fdrv.ko" ] \
+           && [ -s "$module_stage/aic_zlp_quirk.ko" ]; then
+            state=available
+        else
+            state=incomplete
+            failed=1
+        fi
+        log "persistent module cache: $state"
+    fi
+
+    if [ -f "$ROOT_SOURCE/fetch-steamos-package.sh" ] \
+       && [ ! -s "$ROOT_SOURCE/fetch-steamos-package.sh" ]; then
+        log "kernel header fetcher: empty"
+        failed=1
+    fi
 
     if [ -f "$MODESWITCH_ID_FILE" ]; then
         modeswitch_id=$(<"$MODESWITCH_ID_FILE")
@@ -418,6 +445,18 @@ relock_rootfs() {
 }
 trap relock_rootfs EXIT
 
+atomic_install() {
+    local source="$1" target="$2" mode="$3" tmp
+    [ -s "$source" ] || { log "Missing or empty install source: $source"; return 1; }
+    tmp=$(mktemp "${target%/*}/.aic8800.XXXXXX")
+    if ! install -o root -g root -m "$mode" "$source" "$tmp" \
+       || [ ! -s "$tmp" ] \
+       || ! sync "$tmp" || ! mv -fT "$tmp" "$target"; then
+        rm -f "$tmp"
+        return 1
+    fi
+}
+
 repair_kernel_cache_ownership() {
     local path probe owner needs_repair
     local build_uid build_group
@@ -605,18 +644,16 @@ cp -a "$DRV"/. "$ROOT_SOURCE"/
 # Headers and source trees are downloaded build input, not trusted source. The
 # boot helper fetches exact packaged headers but never prepares kernel source.
 rm -rf "$ROOT_SOURCE/steamos-headers"
-install -o root -g root -m 0755 "$HEADER_FETCHER" "$ROOT_SOURCE/fetch-steamos-package.sh"
-rm -rf "$ROOT_MODULE_STAGE"
+atomic_install "$HEADER_FETCHER" "$ROOT_SOURCE/fetch-steamos-package.sh" 0755
 install -d -o root -g root -m 0755 "$ROOT_MODULE_STAGE"
-install -o root -g root -m 0644 "$DRV/aic_load_fw/aic_load_fw.ko" \
-    "$ROOT_MODULE_STAGE/aic_load_fw.ko"
-install -o root -g root -m 0644 "$DRV/aic8800_fdrv/aic8800_fdrv.ko" \
-    "$ROOT_MODULE_STAGE/aic8800_fdrv.ko"
-install -o root -g root -m 0644 "$DRV/aic_zlp_quirk/aic_zlp_quirk.ko" \
-    "$ROOT_MODULE_STAGE/aic_zlp_quirk.ko"
+atomic_install "$DRV/aic_load_fw/aic_load_fw.ko" "$ROOT_MODULE_STAGE/aic_load_fw.ko" 0644
+atomic_install "$DRV/aic8800_fdrv/aic8800_fdrv.ko" "$ROOT_MODULE_STAGE/aic8800_fdrv.ko" 0644
+atomic_install "$DRV/aic_zlp_quirk/aic_zlp_quirk.ko" "$ROOT_MODULE_STAGE/aic_zlp_quirk.ko" 0644
 chown -R root:root "$ROOT_DATA_DIR/aic8800"
 chmod -R go-w "$ROOT_DATA_DIR/aic8800"
-install -o root -g root -m 0755 "$REPO/aic8800-ensure-modules.sh" "$ROOT_HELPER"
+bash -n "$REPO/aic8800-ensure-modules.sh"
+atomic_install "$REPO/aic8800-ensure-modules.sh" "$ROOT_HELPER" 0755
+sync -f "$ROOT_DATA_DIR"
 install -m 644 "$REPO/aic8800-modules.service" /etc/systemd/system/aic8800-modules.service
 sed -i "/^RequiresMountsFor=/c RequiresMountsFor=$ROOT_DATA_DIR" /etc/systemd/system/aic8800-modules.service
 rm -f /etc/aic8800-ensure-modules.sh
@@ -626,6 +663,10 @@ udevadm control --reload
 systemctl daemon-reload
 systemctl enable aic8800-modules.service >/dev/null
 bash "$UPDATE_PERSIST_SH" install aic
+
+# A driver reload can fail hard. Commit all recovery artifacts and module
+# installation to disk before attempting it.
+sync -f "$ROOT_DATA_DIR" /etc "/usr/lib/modules/$KREL"
 
 echo "== [7/7] Relocking rootfs =="
 relock_rootfs

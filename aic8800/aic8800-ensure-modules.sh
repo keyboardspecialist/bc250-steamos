@@ -237,6 +237,8 @@ else
             || { log "staged WiFi module does not match $KVER"; exit 1; }
         [ "$(ko_kver "$ZLP_KO")" = "$KVER" ] \
             || { log "staged Bluetooth ZLP quirk does not match $KVER"; exit 1; }
+        # Keep the rebuilt modules usable even if activation resets the system.
+        sync -f "$STAGE"
     fi
 
     # A source-prepared WiFi build may not carry kernel dependency metadata when
