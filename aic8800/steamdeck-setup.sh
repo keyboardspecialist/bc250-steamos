@@ -632,6 +632,13 @@ relock_rootfs
 
 # Source-only preparation can omit Module.symvers, so make the runtime WiFi
 # dependency explicit instead of relying solely on generated module metadata.
+# Always unload the old modules first, including a failed firmware-loader
+# binding that has no runtime WiFi USB identity yet.
+for module in aic_zlp_quirk aic8800_fdrv aic_load_fw; do
+    if [ -d "/sys/module/$module" ]; then
+        modprobe -r "$module"
+    fi
+done
 modprobe cfg80211
 modprobe aic_load_fw
 modprobe aic8800_fdrv
@@ -680,10 +687,7 @@ elif storage_device=$(find_storage_device); then
         echo "WiFi device did not appear; check: journalctl -k -u systemd-udevd"
     fi
 elif wifi_id=$(find_wifi_device_id); then
-    echo "Dongle already in WiFi mode as $wifi_id; reloading driver..."
-    modprobe -r aic_zlp_quirk aic8800_fdrv aic_load_fw 2>/dev/null || true
-    modprobe aic_load_fw
-    modprobe aic8800_fdrv
+    echo "Dongle in WiFi mode as $wifi_id."
     if [ "$wifi_id" = 368b:8d81 ] || [ "$wifi_id" = a69c:8d81 ]; then
         modprobe aic_zlp_quirk
     fi
@@ -703,5 +707,10 @@ for device in /sys/bus/usb/devices/*; do
             ;;
     esac
 done
+
+# Use the same recovery path as boot, including loader-only devices.
+# The service acquires our install lock itself.
+flock -u 9
+systemctl restart aic8800-modules.service
 
 echo "Done."

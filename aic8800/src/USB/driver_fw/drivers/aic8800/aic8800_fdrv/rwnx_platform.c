@@ -12,6 +12,10 @@
 #include <linux/firmware.h>
 #include <linux/delay.h>
 #include <linux/vmalloc.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+#include <linux/kernel_read_file.h>
+#endif
 
 #include "rwnx_platform.h"
 #include "reg_access.h"
@@ -657,7 +661,11 @@ static int rwnx_load_firmware(u32 **fw_buf, const char *name, struct device *dev
 #else
     void *buffer = NULL;
     char *path = NULL;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+    void *data = NULL;
+#else
     struct file *fp = NULL;
+#endif
     int size = 0, len = 0;// i = 0;
     ssize_t rdlen = 0;
     //u32 *src = NULL, *dst = NULL;
@@ -683,6 +691,27 @@ static int rwnx_load_firmware(u32 **fw_buf, const char *name, struct device *dev
 
     AICWFDBG(LOGINFO, "%s :firmware path = %s  \n", __func__, path);
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+    rdlen = kernel_read_file_from_path_initns(path, 0, &data, INT_MAX,
+                                             NULL, READING_FIRMWARE);
+    __putname(path);
+    if (rdlen < 0) {
+        AICWFDBG(LOGERROR, "%s: %s read failed: %zd\n", __func__, name, rdlen);
+        *fw_buf = NULL;
+        return rdlen;
+    }
+    size = rdlen;
+    /* The user configuration parser also consumes this buffer as text. */
+    buffer = vmalloc((size_t)size + 1);
+    if (!buffer) {
+        vfree(data);
+        *fw_buf = NULL;
+        return -ENOMEM;
+    }
+    memcpy(buffer, data, size);
+    *((char *)buffer + size) = 0;
+    vfree(data);
+#else
     /* open the firmware file */
     fp = filp_open(path, O_RDONLY, 0);
     if (IS_ERR_OR_NULL(fp)) {
@@ -757,6 +786,7 @@ static int rwnx_load_firmware(u32 **fw_buf, const char *name, struct device *dev
     __putname(path);
     filp_close(fp, NULL);
     fp = NULL;
+#endif
     //vfree(buffer);
     //buffer = NULL;
     *fw_buf = (u32*)buffer;

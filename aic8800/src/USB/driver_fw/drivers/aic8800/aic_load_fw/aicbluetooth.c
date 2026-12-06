@@ -1,5 +1,8 @@
 #include <linux/version.h>
 #include <linux/vmalloc.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+#include <linux/kernel_read_file.h>
+#endif
 #include "aicbluetooth_cmds.h"
 #include "aicwf_usb.h"
 #include "aic_txrxif.h"
@@ -299,7 +302,9 @@ static int aic_load_firmware(u32 ** fw_buf, const char *name, struct device *dev
 #else
     void *buffer=NULL;
     char *path=NULL;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
     struct file *fp=NULL;
+#endif
     int size = 0, len=0;//, i=0;
     ssize_t rdlen=0;
     //u32 *src=NULL, *dst = NULL;
@@ -353,7 +358,19 @@ static int aic_load_firmware(u32 ** fw_buf, const char *name, struct device *dev
 
     printk("%s :firmware path = %s  \n", __func__ ,path);
 
-
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+    /* Like request_firmware(), resolve the file in the initial mount
+     * namespace. Keep the driver's configurable absolute firmware path. */
+    rdlen = kernel_read_file_from_path_initns(path, 0, &buffer, INT_MAX,
+                                             NULL, READING_FIRMWARE);
+    __putname(path);
+    if (rdlen < 0) {
+        printk("%s: %s read failed: %zd\n", __func__, name, rdlen);
+        *fw_buf = NULL;
+        return rdlen;
+    }
+    size = rdlen;
+#else
     /* open the firmware file */
     fp=filp_open(path, O_RDONLY, 0);
     if(IS_ERR(fp) || (!fp)){
@@ -437,6 +454,7 @@ static int aic_load_firmware(u32 ** fw_buf, const char *name, struct device *dev
     __putname(path);
     filp_close(fp,NULL);
     fp=NULL;
+#endif
     //vfree(buffer);
     //buffer=NULL;
     //*fw_buf = dst;

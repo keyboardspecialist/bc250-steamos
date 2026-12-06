@@ -555,6 +555,38 @@ class DriverLifecycleTests(unittest.TestCase):
                     result = subprocess.run(["bash", "-c", function + "\nzlp_target_present"])
                     self.assertEqual(result.returncode, expected)
 
+    def test_aic_waits_for_mode_switch_and_retries_failed_loader(self):
+        helper = AIC_HELPER.read_text(encoding="utf-8")
+        function = helper[helper.index("wait_for_aic_runtime() {"):
+                          helper.index("ROOTFS_WAS_READONLY=0")]
+        simulation = """
+tick=0
+reprobes=0
+sleep() { tick=$((tick + 1)); }
+log() { :; }
+aic_storage_present() { (( tick < 2 )); }
+aic_loader_present() { (( tick >= 2 && reprobes == 0 )); }
+aic_runtime_ready() { (( reprobes > 0 && tick >= 5 )); }
+reprobe_aic_loader() { reprobes=$((reprobes + 1)); }
+wait_for_aic_runtime && (( reprobes == 1 && tick == 5 ))
+"""
+        result = subprocess.run(["bash", "-c", function + simulation])
+        self.assertEqual(result.returncode, 0)
+
+        # A device that never leaves loader mode must report failure.
+        simulation = """
+reprobes=0
+sleep() { :; }
+log() { :; }
+aic_storage_present() { return 1; }
+aic_loader_present() { return 0; }
+aic_runtime_ready() { return 1; }
+reprobe_aic_loader() { reprobes=$((reprobes + 1)); }
+! wait_for_aic_runtime && (( reprobes == 5 ))
+"""
+        result = subprocess.run(["bash", "-c", function + simulation])
+        self.assertEqual(result.returncode, 0)
+
     @unittest.skipUnless(shutil.which("udevadm"), "udevadm unavailable")
     def test_aic_generated_device_rules_parse(self):
         installer = AIC_INSTALLER.read_text()
