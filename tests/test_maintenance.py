@@ -33,6 +33,7 @@ class MaintenanceTests(unittest.TestCase):
             "POWER_SH": "power",
             "RAM_SH": "ram",
             "SWAP_SH": "swap",
+            "SLEEP_SH": "sleep",
             "COMPUTE_SH": "compute",
             "CEC_SH": "cec",
             "HDMI_AC3_SH": "ac3",
@@ -195,7 +196,7 @@ class MaintenanceTests(unittest.TestCase):
                 text=True,
                 env=env,
             )
-            self.assertEqual(status.stdout.count("installed"), 19)
+            self.assertEqual(status.stdout.count("installed"), 20)
             self.assertIn("HelixSR game upscaler", status.stdout)
             self.assertIn("Saved tuning profiles", plan.stdout)
             self.assertFalse(call_log.exists())
@@ -221,6 +222,7 @@ class MaintenanceTests(unittest.TestCase):
                     "cec:uninstall",
                     "persistence:remove cec",
                     "ac3:uninstall",
+                    "sleep:uninstall",
                     "power:uninstall",
                     "persistence:remove power",
                     "ram:uninstall",

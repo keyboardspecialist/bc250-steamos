@@ -460,6 +460,7 @@ class ToolkitTests(unittest.TestCase):
             "bc250-power.sh": ("installed", 0),
             "bc250-ram-split.sh": ("installed", 0),
             "bc250-swap.sh": ("installed", 0),
+            "bc250-sleep.sh": ("installed", 0),
             "bc250-40cu.sh": ("installed", 0),
             "bc250-cec.sh": ("installed", 1),
             "bc250-storage.sh": ("installed", 0),
@@ -526,6 +527,7 @@ class ToolkitTests(unittest.TestCase):
             "bc250-power.sh",
             "bc250-ram-split.sh",
             "bc250-swap.sh",
+            "bc250-sleep.sh",
             "bc250-cec.sh",
             "bc250-update-persistence.sh",
             "bc250-wifi-backend.sh",
@@ -554,6 +556,12 @@ class ToolkitTests(unittest.TestCase):
                     "[bc250-wifi] Backend lock: unlocked (Steam may change the backend)\n"
                     "[bc250-wifi] Active Wi-Fi services: iwd}\"\n"
                     'exit "${WIFI_HEALTH_RC:-0}"\n'
+                )
+            elif relative == "bc250-sleep.sh":
+                content = (
+                    "#!/usr/bin/env bash\n"
+                    "printf '%s\\n' \"${SLEEP_HEALTH_OUTPUT:-state: not-installed}\"\n"
+                    'exit "${SLEEP_HEALTH_RC:-1}"\n'
                 )
             elif relative == "bc250-swap.sh":
                 content = (
@@ -657,6 +665,7 @@ class ToolkitTests(unittest.TestCase):
                 self.assertIn("24576 MiB active", result.stdout)
                 self.assertIn("16 GiB configured", result.stdout)
                 self.assertIn("active 150; saved 150", result.stdout)
+                self.assertIn("BC-250 Sleep", result.stdout)
                 for heading in (
                     "CORE SYSTEM",
                     "POWER & THERMALS",
@@ -749,6 +758,31 @@ class ToolkitTests(unittest.TestCase):
             self.assertIn("8 cores / 16 threads; EFI pre-boot method", result.stdout)
             self.assertNotIn("8 cores / 16 threads (unlocked)", result.stdout)
             self.assertIn("EFI pre-boot method", result.stdout)
+
+    def test_status_reports_sleep_readiness_and_selected_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            toolkit, env = self.make_status_environment(Path(directory), "not-installed")
+            env["SLEEP_HEALTH_OUTPUT"] = (
+                "the Sleep button: s3\npower-off: wake\n"
+                "S3 sleep: ready, the session goes through it\nstate: ready"
+            )
+            env["SLEEP_HEALTH_RC"] = "0"
+            result = subprocess.run(
+                ["bash", str(toolkit), "status"], env=env,
+                text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertRegex(result.stdout, r"BC-250 Sleep.*\[s3\].*power-off wake")
+            env["SLEEP_HEALTH_OUTPUT"] = (
+                "the Sleep button: hibernate\nhibernation: off: no disk swap\nstate: attention"
+            )
+            env["SLEEP_HEALTH_RC"] = "2"
+            result = subprocess.run(
+                ["bash", str(toolkit), "status"], env=env,
+                text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertRegex(result.stdout, r"BC-250 Sleep.*\[attention\].*no disk swap")
 
     def test_status_reports_wifi_backend_and_detects_broken_locks(self):
         cases = (
@@ -1454,6 +1488,7 @@ class ToolkitTests(unittest.TestCase):
                     "coolercontrol",
                     "cec",
                     "ac3",
+                    "sleep",
                     "power",
                     "ram",
                     "swap",
@@ -1474,6 +1509,7 @@ class ToolkitTests(unittest.TestCase):
                 for component in inventory["components"]
             }
             self.assertEqual(states["power"], "installed")
+            self.assertEqual(states["sleep"], "installed")
             self.assertEqual(states["cec"], "partial")
             self.assertEqual(states["decky"], "not-installed")
             self.assertTrue(

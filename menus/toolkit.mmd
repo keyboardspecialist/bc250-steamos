@@ -4,7 +4,7 @@ flowchart TD
 menu__cmd_menu["Yet Another SteamOS Toolkit [{{TOOLKIT_MENU_VERSION}}]<br/>Choose a guided workflow or a system domain."]:::root
 menu__cmd_guided_setup_menu["Manual Guided Setup<br/>Follow the safe setup order without crossing through sibling categories."]:::menu
 menu__cmd_core_system_menu["Core System<br/>Manage storage, memory allocation, swap, and update protection."]:::menu
-menu__cmd_power_menu["Power & Thermals<br/>Configure power, GPU and CPU tuning, memory sensors, and fan control."]:::menu
+menu__cmd_power_menu["Power & Thermals<br/>Configure power, sleep, GPU and CPU tuning, memory sensors, and fan control."]:::menu
 menu__cmd_graphics_menu["Graphics Stack<br/>Manage AMDGPU, Mesa and RADV, game upscalers, and GE-Proton."]:::menu
 menu__cmd_unlocks_menu["Hardware Unlocks<br/>Test CPU cores or GPU compute units with explicit recovery paths."]:::menu
 menu__cmd_devices_menu["Devices & Connectivity<br/>Configure HDMI audio, CEC, fan control, and hardware-specific wireless support."]:::menu
@@ -16,6 +16,7 @@ menu__cmd_memory_temperature_menu["GDDR6 Memory Temperature<br/>Manage the exper
 menu__cmd_audio_menu["HDMI Audio<br/>Enable Dolby Digital 5.1 or return to the default stereo profile."]:::menu
 menu__cmd_amdgpu_boot_menu["Advanced AMDGPU Boot Options<br/>Manage mutually exclusive scheduler and KFD runlist policies."]:::menu
 menu__cmd_video_codec_menu["VA-API Video Codec<br/>Manage verified H.264 and HEVC encoding and decoding support."]:::menu
+menu__cmd_sleep_menu["BC-250 Sleep (experimental)<br/>Configure real S3 sleep, disk hibernation, and USB gamepad wake."]:::menu
 menu__cmd_drivers_menu["Legacy Drivers Entry<br/>Direct-CLI compatibility menu for driver workflows."]:::entry
 menu__cmd_storage_updates_menu["Legacy Storage and Updates Entry<br/>Direct-CLI compatibility menu for storage and update protection."]:::entry
 
@@ -57,6 +58,14 @@ action__kfd_runlist["KFD Runlist Workaround<br/>Experimental ROCm workaround tha
 action__video_codec_status["Video Codec Status<br/>Verify the driver, shaders, environment, and current session."]:::read_only
 action__video_codec_install["Install or Repair Video Codec v0.5.6<br/>Build the verified 64-bit runtime and optionally include the 32-bit Steam companion."]:::experimental
 action__video_codec_remove["Remove Video Codec<br/>Remove toolkit-managed codec files and restore stock VA-API selection."]:::cleanup
+action__sleep_status["Sleep Status<br/>Show the selected mode, wake configuration, module state, and readiness."]:::read_only
+action__sleep_install["Install or Reinstall BC-250 Sleep v1.2.3<br/>Build upstream kernel helpers and configure sleep and USB wake. Reboot required."]:::experimental
+action__sleep_update["Repair Sleep for Running Kernel<br/>Rebuild missing modules and restore the S3 table after updates."]:::install
+action__sleep_s3["Select S3 Sleep<br/>Fast sleep and USB wake; unlocked extra CPU cores remain offline until reboot."]:::advanced
+action__sleep_hibernate["Select Hibernation<br/>Save the session to disk swap; slower but all unlocked cores return."]:::advanced
+action__sleep_wake["Enable USB Wake from Power Off<br/>Power off through upstream wake mode; start a fresh boot from a blue USB port."]:::advanced
+action__sleep_shutdown_default["Restore Default Power Off<br/>Use normal shutdown instead of USB-wake power off."]:::cleanup
+action__sleep_remove["Uninstall BC-250 Sleep<br/>Remove upstream sleep and power-off integration; preserve settings and logs. Reboot required."]:::cleanup
 
 child__storage["Persistent Storage<br/>Inspect or repair privileged storage and boot recovery."]:::menu
 child__ram["RAM and VRAM Split<br/>Balance the CMOS minimum and dynamic Linux TTM limit."]:::menu
@@ -99,6 +108,7 @@ menu__cmd_core_system_menu --> child__swap
 menu__cmd_core_system_menu --> child__persistence
 
 menu__cmd_power_menu --> child__power_foundation
+menu__cmd_power_menu --> menu__cmd_sleep_menu
 menu__cmd_power_menu --> child__power_frequency
 menu__cmd_power_menu --> child__power_load
 menu__cmd_power_menu --> child__power_ramp
@@ -162,6 +172,15 @@ menu__cmd_amdgpu_boot_menu --> action__kfd_runlist
 menu__cmd_video_codec_menu --> action__video_codec_status
 menu__cmd_video_codec_menu --> action__video_codec_install
 menu__cmd_video_codec_menu --> action__video_codec_remove
+
+menu__cmd_sleep_menu --> action__sleep_status
+menu__cmd_sleep_menu --> action__sleep_install
+menu__cmd_sleep_menu --> action__sleep_update
+menu__cmd_sleep_menu --> action__sleep_s3
+menu__cmd_sleep_menu --> action__sleep_hibernate
+menu__cmd_sleep_menu --> action__sleep_wake
+menu__cmd_sleep_menu --> action__sleep_shutdown_default
+menu__cmd_sleep_menu --> action__sleep_remove
 
 menu__cmd_drivers_menu --> action__amdgpu
 menu__cmd_drivers_menu --> action__amdgpu_clean

@@ -1026,6 +1026,64 @@ core_unlock_uninstall >/dev/null
                 env=script_env(directory),
             )
 
+    def test_compute_manager_downloads_only_to_privileged_storage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    r'''
+script=$1; base=$2
+set -- help
+source "$script" >/dev/null
+[[ "$SRC" == "$ROOT_DATA_DIR/.build/umr" && "$BLD" == "$SRC/b" ]]
+
+LEGACY_MANAGER_SH="$base/toolkit/bc250-cu-live-manager.sh"
+PERSIST_MANAGER_BIN="$base/data/helper/bc250-cu-live-manager"
+mkdir -p "$(dirname "$LEGACY_MANAGER_SH")"
+install() {
+    # Simulate privileged ownership while running tests as an ordinary user.
+    local flag=$1
+    shift
+    [[ "$1 $2 $3 $4 $5 $6" == "-o root -g root -m 0755" ]]
+    shift 6
+    command install "$flag" -m 0755 "$@"
+}
+curl() {
+    [[ "$1" == -fL && "$2" == -o && "$3" == "$PERSIST_MANAGER_BIN".download.* ]]
+    printf 'downloaded manager\n' > "$3"
+    [[ "${fail_download:-0}" == 0 ]]
+}
+
+fail_download=1
+if (ensure_manager_installed >/dev/null 2>&1); then exit 1; fi
+[[ ! -e "$PERSIST_MANAGER_BIN" && ! -e "$LEGACY_MANAGER_SH" ]]
+[[ -z "$(find "$(dirname "$PERSIST_MANAGER_BIN")" -type f)" ]]
+fail_download=0
+ensure_manager_installed >/dev/null
+[[ -x "$PERSIST_MANAGER_BIN" && ! -e "$LEGACY_MANAGER_SH" ]]
+[[ "$(cat "$PERSIST_MANAGER_BIN")" == "downloaded manager" ]]
+
+printf 'legacy manager\n' > "$LEGACY_MANAGER_SH"
+fail_download=1
+ensure_manager_installed >/dev/null
+[[ "$(cat "$PERSIST_MANAGER_BIN")" == "downloaded manager" ]]
+rm "$PERSIST_MANAGER_BIN"
+ensure_manager_installed >/dev/null
+[[ -x "$PERSIST_MANAGER_BIN" ]]
+[[ "$(cat "$PERSIST_MANAGER_BIN")" == "legacy manager" ]]
+[[ "$(cat "$LEGACY_MANAGER_SH")" == "legacy manager" ]]
+''',
+                    "_",
+                    str(COMPUTE),
+                    directory,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=script_env(directory),
+            )
+
     def test_compute_uninstall_preserves_profile_and_shared_umr(self):
         with tempfile.TemporaryDirectory() as directory:
             subprocess.run(

@@ -84,6 +84,80 @@ class ToolkitUpdateTests(unittest.TestCase):
             self.assertEqual(status["latestVersion"], "v1.10.0")
             self.assertTrue(status["updateAvailable"])
 
+    def test_check_and_install_report_foreign_ownership_before_fetching(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            installation = Path(temporary) / "bc250-steamos"
+            write_install(installation, "v1.9.0")
+            manager = installation / "bc250-cu-live-manager.sh"
+            manager.touch()
+            build = installation / ".build" / "umr"
+            build.mkdir(parents=True)
+            original_lstat = Path.lstat
+
+            def lstat(path):
+                metadata = original_lstat(path)
+                return mock.Mock(
+                    st_uid=0 if path in (manager, build) else 1000,
+                    st_mode=metadata.st_mode,
+                )
+
+            with mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
+                    mock.patch.object(UPDATER.os, "geteuid", return_value=1000), \
+                    mock.patch.object(UPDATER, "fetch_releases") as fetch:
+                for operation in (
+                    lambda: UPDATER.check_for_update(installation),
+                    lambda: UPDATER.install_update(installation, "v1.10.0"),
+                ):
+                    with self.assertRaises(UPDATER.UpdateError) as raised:
+                        operation()
+                    message = str(raised.exception)
+                    self.assertIn("'bc250-cu-live-manager.sh' (owned by root)", message)
+                    self.assertIn("'.build/umr' (owned by root)", message)
+                    self.assertIn("retry without sudo", message)
+                fetch.assert_not_called()
+            self.assertEqual((installation / "VERSION").read_text(), "v1.9.0\n")
+
+    def test_replacement_checks_directory_access_before_moving_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            target = root / "bc250-steamos"
+            replacement = root / "staged"
+            write_install(target, "v1.0.0")
+            write_install(replacement, "v2.0.0")
+            restricted = target / "nested"
+            restricted.mkdir()
+            original_access = os.access
+
+            def access(path, mode):
+                return path != restricted and original_access(path, mode)
+
+            with mock.patch.object(UPDATER.os, "access", side_effect=access):
+                with self.assertRaisesRegex(UPDATER.UpdateError, "nested.*directory permissions"):
+                    UPDATER.replace_installation(target, replacement)
+            self.assertEqual((target / "VERSION").read_text(), "v1.0.0\n")
+            self.assertEqual((replacement / "VERSION").read_text(), "v2.0.0\n")
+            self.assertEqual(list(root.glob(".bc250-steamos.previous-*")), [])
+
+    def test_permission_check_does_not_follow_symlinks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            installation = root / "bc250-steamos"
+            write_install(installation, "v1.0.0")
+            external = root / "external"
+            external.mkdir()
+            (external / "file").touch()
+            (installation / "external-link").symlink_to(external)
+            (installation / "broken-link").symlink_to(root / "missing")
+            original_lstat = Path.lstat
+
+            def lstat(path):
+                self.assertNotIn("external-link", path.parts[:-1])
+                self.assertNotIn(external, (path, *path.parents))
+                return original_lstat(path)
+
+            with mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat):
+                UPDATER.check_installation_permissions(installation)
+
     def test_check_env_format_is_safe_for_cli_parser(self):
         result = {
             "currentVersion": "v1.9.0",

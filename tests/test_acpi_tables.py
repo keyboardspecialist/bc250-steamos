@@ -232,6 +232,46 @@ printf '%s\n' 0xffff > "$PCI_DEVICES_ROOT/0000:00:00.0/device"
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_sleep_table_is_composed_into_boot_copy_without_changing_master(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                ["bash", "-c", r'''
+script=$1; base=$2
+set -- help
+source "$script" >/dev/null
+CPIO_MASTER="$base/master"
+CPIO_BOOT="$base/boot"
+SLEEP_DROPIN="$base/suspend.conf"
+SLEEP_TABLE="$base/SSDT-S3.aml"
+SLEEP_ARCHIVE_TOOL="$base/archive.py"
+printf 'CST+PST' > "$CPIO_MASTER"
+printf '+S3' > "$SLEEP_TABLE"
+cat > "$SLEEP_ARCHIVE_TOOL" <<'PY'
+from pathlib import Path
+import sys
+assert sys.argv[1] == "add"
+Path(sys.argv[4]).write_bytes(Path(sys.argv[2]).read_bytes() + Path(sys.argv[3]).read_bytes())
+PY
+compose_acpi_boot_archive "$CPIO_BOOT"
+acpi_boot_archive_matches
+touch "$SLEEP_DROPIN"
+! acpi_boot_archive_matches
+compose_acpi_boot_archive "$CPIO_BOOT"
+[[ "$(cat "$CPIO_MASTER")" == CST+PST ]]
+[[ "$(cat "$CPIO_BOOT")" == CST+PST+S3 ]]
+acpi_boot_archive_matches
+rm "$SLEEP_DROPIN"
+! acpi_boot_archive_matches
+compose_acpi_boot_archive "$CPIO_BOOT"
+acpi_boot_archive_matches
+[[ "$(cat "$CPIO_BOOT")" == CST+PST ]]
+''', "_", str(POWER), directory],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "REAL_USER": "acpi-test", "REAL_HOME": directory},
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     @unittest.skipUnless(
         shutil.which("iasl") and shutil.which("acpiexec") and shutil.which("cpio"),
         "ACPICA tools are not installed",

@@ -7,6 +7,7 @@ SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 POWER_SH="${POWER_SH:-$SCRIPT_DIR/bc250-power.sh}"
 RAM_SH="${RAM_SH:-$SCRIPT_DIR/bc250-ram-split.sh}"
 SWAP_SH="${SWAP_SH:-$SCRIPT_DIR/bc250-swap.sh}"
+SLEEP_SH="${SLEEP_SH:-$SCRIPT_DIR/bc250-sleep.sh}"
 COMPUTE_SH="${COMPUTE_SH:-$SCRIPT_DIR/bc250-40cu.sh}"
 CEC_SH="${CEC_SH:-$SCRIPT_DIR/bc250-cec.sh}"
 STORAGE_SH="${STORAGE_SH:-$SCRIPT_DIR/bc250-storage.sh}"
@@ -28,8 +29,8 @@ COOLERCONTROL_SH="${COOLERCONTROL_SH:-$SCRIPT_DIR/coolercontrol/install.sh}"
 SERVICE_CLIENT_DIR="${BC250_SERVICE_CLIENT_DIR:-/var/lib/bc250-control/service-clients}"
 FEATURE_RECOVERY="$SCRIPT_DIR/scripts/feature-recovery.py"
 
-COMPONENTS=(trainer desktop decky coolercontrol cec ac3 power ram swap compute proton helixsr native-mesh video-codec mesh audio fan aic)
-UNINSTALL_ORDER=(trainer desktop decky coolercontrol cec ac3 power ram swap compute proton helixsr native-mesh video-codec mesh audio fan aic)
+COMPONENTS=(trainer desktop decky coolercontrol cec ac3 sleep power ram swap compute proton helixsr native-mesh video-codec mesh audio fan aic)
+UNINSTALL_ORDER=(trainer desktop decky coolercontrol cec ac3 sleep power ram swap compute proton helixsr native-mesh video-codec mesh audio fan aic)
 MESH_STATE_DIR="${BC250_MESH_STATE_DIR:-$HOME/.local/share/bc250-mesh-shader}"
 HELIXSR_STATE_DIR="${BC250_HELIXSR_STATE_DIR:-$MESH_STATE_DIR/helixsr}"
 MESH_GENERATOR="${BC250_GFX1013_GENERATOR:-/usr/lib/systemd/user-environment-generators/60-bc250-gfx1013}"
@@ -69,6 +70,7 @@ component_label() {
         coolercontrol) echo "CoolerControl" ;;
         cec) echo "CEC integration" ;;
         ac3) echo "HDMI AC-3 surround encoding" ;;
+        sleep) echo "BC-250 Sleep" ;;
         power) echo "Power management / CPU core unlock" ;;
         ram) echo "RAM / VRAM split" ;;
         swap) echo "Compressed swap" ;;
@@ -94,6 +96,7 @@ component_script() {
         coolercontrol) echo "$COOLERCONTROL_SH" ;;
         cec) echo "$CEC_SH" ;;
         ac3) echo "$HDMI_AC3_SH" ;;
+        sleep) echo "$SLEEP_SH" ;;
         power) echo "$POWER_SH" ;;
         ram) echo "$RAM_SH" ;;
         swap) echo "$SWAP_SH" ;;
@@ -118,7 +121,7 @@ component_probe() {
     fi
     require_script "$script"
     case "$component" in
-        power|ram|swap|compute|cec) bash "$script" installed >/dev/null 2>&1 ;;
+        power|ram|swap|compute|cec|sleep) bash "$script" installed >/dev/null 2>&1 ;;
         trainer)
             if bash "$script" status >/dev/null 2>&1; then
                 return 0
@@ -181,6 +184,7 @@ component_has_artifacts() {
                 || -e /etc/udev/rules.d/91-bc250-hdmi-ac3.rules \
                 || -e /etc/atomic-update.conf.d/bc250-ac3.conf ]]
             ;;
+        sleep) bash "$SLEEP_SH" present >/dev/null 2>&1 ;;
         power)
             [[ -e /etc/systemd/system/cyan-skillfish-governor-smu.service \
                 || -e /etc/systemd/system/bc250-acpi-heal.service \
@@ -371,6 +375,7 @@ plan_component() {
         coolercontrol) echo "  Stop CoolerControl, restore firmware fan control, and remove its daemon and launcher; preserve profiles." ;;
         cec) echo "  Remove CEC boot, shutdown, and sleep integrations; preserve CEC preferences." ;;
         ac3) echo "  Remove the AC-3 udev and WirePlumber rules and restore the default HDMI stereo profile." ;;
+        sleep) echo "  Restore default sleep and power-off integration; preserve upstream settings and logs. Remove before power management." ;;
         power) echo "  Restore stock CPU state, disable tuning and CPU core-unlock persistence, and remove the ACPI override on next boot." ;;
         ram) echo "  Remove the memory utility and TTM boot limit; preserve the profile. The CMOS split is unchanged." ;;
         swap) echo "  Disable toolkit swap boot integration and safely remove its inactive disk swapfile after any required reboot." ;;
@@ -456,7 +461,7 @@ run_component_uninstall() {
         native-mesh) bash "$script" uninstall --native-mesh || rc=$? ;;
         helixsr) bash "$script" uninstall --all || rc=$? ;;
         desktop|decky|coolercontrol|cec|mesh|proton|audio|ac3) bash "$script" uninstall || rc=$? ;;
-        power|ram|swap|compute|video-codec|aic|fan|storage) sudo bash "$script" uninstall || rc=$? ;;
+        power|ram|swap|compute|video-codec|aic|fan|storage|sleep) sudo bash "$script" uninstall || rc=$? ;;
         *) die "Unknown component: $component" ;;
     esac
     [[ $rc -eq 0 ]] || return "$rc"
@@ -647,6 +652,7 @@ maintenance_menu_graph_badge() {
         action__remove_coolercontrol) state_badge "$(component_state coolercontrol)" ;;
         action__remove_cec) state_badge "$(component_state cec)" ;;
         action__remove_ac3) state_badge "$(component_state ac3)" ;;
+        action__remove_sleep) state_badge "$(component_state sleep)" ;;
         action__remove_power) state_badge "$(component_state power)" ;;
         action__remove_ram) state_badge "$(component_state ram)" ;;
         action__remove_swap) state_badge "$(component_state swap)" ;;
@@ -678,6 +684,7 @@ maintenance_menu_graph_activate() {
         action__remove_coolercontrol) run_menu_action uninstall coolercontrol ;;
         action__remove_cec) run_menu_action uninstall cec ;;
         action__remove_ac3) run_menu_action uninstall ac3 ;;
+        action__remove_sleep) run_menu_action uninstall sleep ;;
         action__remove_power) run_menu_action uninstall power ;;
         action__remove_ram) run_menu_action uninstall ram ;;
         action__remove_swap) run_menu_action uninstall swap ;;
@@ -784,6 +791,13 @@ maintenance_menu_graph_render() {
                 fi
                 items+=("Remove HDMI AC-3 surround encoding|${badge}|Review the plan and remove only this component.")
                 targets+=("action__remove_ac3")
+                badges+=("$badge")
+                if ! badge=$(maintenance_menu_graph_badge action__remove_sleep cleanup); then badge=; fi
+                if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
+                    die "Invalid generated menu badge: action__remove_sleep"
+                fi
+                items+=("Remove BC-250 Sleep|${badge}|Restore default sleep and shutdown before removing shared power management.")
+                targets+=("action__remove_sleep")
                 badges+=("$badge")
                 if ! badge=$(maintenance_menu_graph_badge action__remove_power cleanup); then badge=; fi
                 if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
@@ -919,7 +933,7 @@ cmd_help() {
 Usage: $0 {menu|status|status-json|plan [COMPONENT|all]|uninstall COMPONENT|all [--yes]|purge [--yes]|help}
        $0 {track|features|repair-plan [COMPONENT|all]|repair [COMPONENT|all] [--yes]|forget COMPONENT|all --yes}
 
-Components: trainer, desktop, decky, coolercontrol, cec, ac3, power, ram, swap, compute, proton, helixsr, native-mesh, video-codec, mesh, audio, fan, aic, storage
+Components: trainer, desktop, decky, coolercontrol, cec, ac3, sleep, power, ram, swap, compute, proton, helixsr, native-mesh, video-codec, mesh, audio, fan, aic, storage
 
   status                 Show lifecycle state for every component.
   status-json            Emit versioned JSON lifecycle state for automation.

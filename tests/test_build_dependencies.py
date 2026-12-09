@@ -197,6 +197,96 @@ class BuildDependencyTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual((root / "upgraded").exists(), upgrade)
 
+    def test_loader_repair_selects_verified_channel_without_rebuilding_plugin(self):
+        for channel in ("stable", "prerelease"):
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                plugin = root / "homebrew/plugins/BC-250 Control"
+                plugin.mkdir(parents=True)
+                (plugin / "settings").write_text("keep")
+                functions = root / "functions.sh"
+                functions.write_text(INSTALLER.split('\ncase "${1:-install}" in\n')[0])
+                result = subprocess.run(
+                    ["bash", "-c", r'''
+source "$1"
+require_normal_user() { :; }
+channel=$2
+fixture_sha=$(printf fixture | sha256sum | cut -d" " -f1)
+case "$channel" in
+    stable) DECKY_INSTALLER_SHA256=$fixture_sha ;;
+    prerelease) DECKY_PRERELEASE_INSTALLER_SHA256=$fixture_sha ;;
+esac
+curl() {
+    printf '%s\n' "${@: -1}" > "$HOME/download-url"
+    while (($#)); do
+        if [[ "$1" == --output ]]; then printf fixture > "$2"; return; fi
+        shift
+    done
+    return 1
+}
+sudo() {
+    [[ "$1" == bash && "$(cat "$2")" == fixture ]] || return 1
+    mkdir -p "$HOME/homebrew/services"
+    printf loader > "$HOME/homebrew/services/PluginLoader"
+    chmod +x "$HOME/homebrew/services/PluginLoader"
+    printf 'v4.0.0-pre2\n' > "$HOME/homebrew/services/.loader.version"
+}
+systemctl() { return 0; }
+ensure_build_toolchain() { return 1; }
+repair_loader "$channel"
+''', "_", str(functions), channel],
+                    env={**os.environ, "HOME": str(root)},
+                    text=True, capture_output=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                asset = "install_release.sh" if channel == "stable" else "install_prerelease.sh"
+                self.assertTrue((root / "download-url").read_text().strip().endswith("/" + asset))
+                self.assertEqual((plugin / "settings").read_text(), "keep")
+                self.assertIn("reinstalled", result.stdout)
+
+    def test_decky_compatibility_warning_targets_old_loader_on_steam_beta(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            channel = root / ".steam/steam/package/beta"
+            channel.parent.mkdir(parents=True)
+            functions = root / "functions.sh"
+            functions.write_text(INSTALLER.split('\ncase "${1:-install}" in\n')[0])
+            for steam_channel, version, warn in (
+                ("steamdeck_publicbeta", "v3.3.1", True),
+                ("steamdeck_publicbeta", "v3.3.1-pre1", True),
+                ("steamdeck_publicbeta", "v4.0.0-pre2", False),
+                ("steamdeck_stable", "v3.3.1", False),
+            ):
+                with self.subTest(steam_channel=steam_channel, version=version):
+                    channel.write_text(steam_channel)
+                    result = subprocess.run(
+                        ["bash", "-c", 'source "$1"; warn_decky_compatibility "$2"',
+                         "_", str(functions), version],
+                        env={**os.environ, "HOME": str(root)},
+                        text=True, capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual("repair-loader prerelease" in result.stderr, warn)
+
+    def test_missing_loader_service_preserves_known_prerelease_channel(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            services = root / "homebrew/services"
+            services.mkdir(parents=True)
+            (services / ".loader.version").write_text("v4.0.0-pre2\n")
+            functions = root / "functions.sh"
+            functions.write_text(INSTALLER.split('\ncase "${1:-install}" in\n')[0])
+            result = subprocess.run(
+                ["bash", "-c",
+                 'source "$1"; decky_loader_installed() { return 1; }; '
+                 'install_decky_loader() { printf "%s\\n" "$1"; }; ensure_decky_loader',
+                 "_", str(functions)],
+                env={**os.environ, "HOME": str(root)},
+                text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "prerelease")
+
 
 if __name__ == "__main__":
     unittest.main()

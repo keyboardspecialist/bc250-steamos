@@ -48,6 +48,7 @@ NODE_MIN_PATCH="1"
 PNPM_SHA256="84c4773bcf4a217f4083cd7b2a91e4cee6103cf42426c1282ef37d308f55a410"
 DECKY_INSTALLER_VERSION="v1.10.0"
 DECKY_INSTALLER_SHA256="ed2de421b9713dd355ea5ede58f70c67e02127747cd59d00f49a145053d33ba7"
+DECKY_PRERELEASE_INSTALLER_SHA256="38af31d3f31fe448800dd0664ca7f3aab5205ad660985972b86367dd10076083"
 DECKY_MIN_VERSION="3.3.1"
 SMU_PATCH_SOURCES=(
     "$SRC_DIR/../smu-oc-patches/0001-transaction-level-flock.patch"
@@ -138,15 +139,64 @@ pnpm_build() {
 
 decky_loader_installed() {
     [[ -d "$PLUGINS_DIR" ]] \
+        && [[ -s "$HOME/homebrew/services/PluginLoader" && -x "$HOME/homebrew/services/PluginLoader" ]] \
         && systemctl cat plugin_loader.service >/dev/null 2>&1
 }
 
+decky_loader_version() {
+    local version_file="$HOME/homebrew/services/.loader.version"
+    if [[ -f "$version_file" && ! -L "$version_file" && -r "$version_file" ]]; then
+        cat "$version_file"
+    fi
+}
+
+warn_decky_compatibility() {
+    local version="$1" channel_file="$HOME/.steam/steam/package/beta" channel=""
+    if [[ -r "$channel_file" ]]; then
+        channel=$(< "$channel_file")
+    fi
+    case "$channel" in
+        *beta|*preview|steamdeck_main)
+            if [[ -z "$version" || "$version" =~ ^v?[0-3]\.[0-9]+\.[0-9]+(-pre[0-9]+)?$ ]]; then
+                printf '%s\n' \
+                    "Warning: Steam Client beta/preview detected. Older Decky Loader releases may lose the Quick Access icon even when the service is active." \
+                    "For the newer Steam beta, run: ./bc250-toolkit.sh decky repair-loader prerelease" >&2
+            fi
+            ;;
+    esac
+}
+
+install_decky_loader() {
+    local channel="$1" url checksum
+    case "$channel" in
+        stable)
+            url="https://github.com/SteamDeckHomebrew/decky-installer/releases/download/$DECKY_INSTALLER_VERSION/install_release.sh"
+            checksum="$DECKY_INSTALLER_SHA256"
+            ;;
+        prerelease)
+            url="https://github.com/SteamDeckHomebrew/decky-installer/releases/download/$DECKY_INSTALLER_VERSION/install_prerelease.sh"
+            checksum="$DECKY_PRERELEASE_INSTALLER_SHA256"
+            ;;
+        *) die "Decky Loader channel must be stable or prerelease" ;;
+    esac
+    log "Installing Decky Loader ($channel)"
+    PNPM_DOWNLOAD=$(mktemp)
+    curl -fL --retry 3 --output "$PNPM_DOWNLOAD" "$url"
+    printf '%s  %s\n' "$checksum" "$PNPM_DOWNLOAD" | sha256sum -c - \
+        || die "Decky installer checksum mismatch"
+    # The upstream script uses Bash syntax despite its /bin/sh shebang.
+    sudo bash "$PNPM_DOWNLOAD"
+    rm -f -- "$PNPM_DOWNLOAD"
+    PNPM_DOWNLOAD=""
+    decky_loader_installed \
+        || die "Decky Loader installation did not complete"
+}
+
 ensure_decky_loader() {
+    local version channel=stable
+    version=$(decky_loader_version)
+    warn_decky_compatibility "$version"
     if decky_loader_installed; then
-        local version_file="$HOME/homebrew/services/.loader.version" version=""
-        if [[ -f "$version_file" && ! -L "$version_file" ]]; then
-            version=$(< "$version_file")
-        fi
         # Do not downgrade newer or prerelease/custom installations. Only a
         # recognizable, older stable release is upgraded automatically.
         if ! python3 - "$version" "$DECKY_MIN_VERSION" <<'PY'
@@ -161,19 +211,18 @@ PY
             return 0
         fi
         log "Upgrading Decky Loader $version to the latest stable release (minimum v$DECKY_MIN_VERSION)"
+    elif [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+-pre[0-9]+$ ]]; then
+        channel=prerelease
     fi
-    log "Installing Decky Loader"
-    PNPM_DOWNLOAD=$(mktemp)
-    curl -fL --retry 3 --output "$PNPM_DOWNLOAD" \
-        "https://github.com/SteamDeckHomebrew/decky-installer/releases/download/$DECKY_INSTALLER_VERSION/install_release.sh"
-    printf '%s  %s\n' "$DECKY_INSTALLER_SHA256" "$PNPM_DOWNLOAD" | sha256sum -c - \
-        || die "Decky installer checksum mismatch"
-    # The upstream script uses Bash syntax despite its /bin/sh shebang.
-    sudo bash "$PNPM_DOWNLOAD"
-    rm -f -- "$PNPM_DOWNLOAD"
-    PNPM_DOWNLOAD=""
-    decky_loader_installed \
-        || die "Decky Loader installation did not complete"
+    install_decky_loader "$channel"
+}
+
+repair_loader() {
+    require_normal_user
+    install_decky_loader "$1"
+    systemctl is-active -q plugin_loader.service \
+        || die "Decky Loader installed, but its service is not active. Check: journalctl -u plugin_loader.service -b"
+    log "Decky Loader $(decky_loader_version) reinstalled. Restart Steam or return to Gaming Mode to check the Quick Access icon."
 }
 
 plugin_owned() {
@@ -206,7 +255,7 @@ restart_decky() {
 
 show_status() {
     require_normal_user
-    local state rc=0
+    local state rc=0 version
     if [[ -L "$DEST_DIR" || ( -e "$DEST_DIR" && ! -d "$DEST_DIR" ) ]]; then
         state="unsafe path"
         rc=1
@@ -225,6 +274,12 @@ show_status() {
     else
         echo "Decky loader: inactive or unavailable"
     fi
+    version=$(decky_loader_version)
+    printf 'Decky loader version: %s\n' "${version:-unknown}"
+    if ! decky_loader_installed; then
+        echo "Decky loader installation: missing or incomplete"
+    fi
+    warn_decky_compatibility "$version"
     return "$rc"
 }
 
@@ -351,18 +406,22 @@ else
 fi
 
 for candidate in \
+    "$ROOT_HELPER_DIR/bc250-cu-live-manager" \
     "$TOOLKIT_DIR/bc250-cu-live-manager" \
     "$TOOLKIT_DIR/bc250-cu-live-manager.sh" \
     /var/lib/bc250-40cu/bc250-cu-live-manager \
     /var/lib/bc250-40cu/bc250-cu-live-manager.sh \
     /usr/local/bin/bc250-cu-live-manager \
     "$SRC_DIR/../bc250-cu-live-manager"; do
-    if [[ -f "$candidate" && ! -L "$candidate" ]]; then
+    if [[ -f "$candidate" && ! -L "$candidate" ]] \
+        && [[ "$candidate" != "$ROOT_HELPER_DIR/bc250-cu-live-manager" || -x "$candidate" ]]; then
         CU_MANAGER_SOURCE="$candidate"
         break
     fi
 done
-if [[ -n "$CU_MANAGER_SOURCE" ]]; then
+if [[ "$CU_MANAGER_SOURCE" == "$ROOT_HELPER_DIR/bc250-cu-live-manager" ]]; then
+    log "Using existing root-owned CU manager helper"
+elif [[ -n "$CU_MANAGER_SOURCE" ]]; then
     log "Installing root-owned CU manager helper (sudo)"
     sudo install -m 0755 "$CU_MANAGER_SOURCE" "$ROOT_HELPER_DIR/bc250-cu-live-manager"
 else
@@ -390,8 +449,9 @@ log "Done — '$PLUGIN_NAME' is available in the Quick Access menu (...)"
 }
 
 case "${1:-install}" in
-    install)   (($# <= 1)) || die "usage: $0 [install|status|uninstall]"; install_plugin ;;
+    install)   (($# <= 1)) || die "usage: $0 [install|status|uninstall|repair-loader stable|repair-loader prerelease]"; install_plugin ;;
     status)    (($# == 1)) || die "usage: $0 status"; show_status ;;
     uninstall) (($# == 1)) || die "usage: $0 uninstall"; uninstall_plugin ;;
-    *) die "usage: $0 [install|status|uninstall]" ;;
+    repair-loader) (($# == 2)) || die "usage: $0 repair-loader stable|prerelease"; repair_loader "$2" ;;
+    *) die "usage: $0 [install|status|uninstall|repair-loader stable|repair-loader prerelease]" ;;
 esac

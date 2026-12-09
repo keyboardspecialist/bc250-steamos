@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from collections import deque
 from pathlib import Path, PurePosixPath
 
 
@@ -157,6 +158,41 @@ def select_release_assets(release):
     return archive, checksum
 
 
+def check_installation_permissions(directory):
+    uid = os.geteuid()
+    problems = []
+    pending = deque([(directory.parent, False), (directory, True)])
+    # The updater removes the entire old tree, including local build files.
+    # Inspect symlink ownership without following links outside the toolkit.
+    while pending and len(problems) < 5:
+        path, inspect_children = pending.popleft()
+        label = ascii(str(path.relative_to(directory) if inspect_children else path))
+        try:
+            metadata = path.lstat()
+            if metadata.st_uid != uid:
+                owner = "root" if metadata.st_uid == 0 else "UID {}".format(metadata.st_uid)
+                problems.append("{} (owned by {})".format(label, owner))
+            elif stat.S_ISDIR(metadata.st_mode):
+                access = os.W_OK | os.X_OK
+                if inspect_children:
+                    access |= os.R_OK
+                if not os.access(path, access):
+                    problems.append("{} (insufficient directory permissions)".format(label))
+                elif inspect_children:
+                    pending.extend((child, True) for child in sorted(path.iterdir()))
+        except OSError as error:
+            problems.append("{} ({})".format(label, error.strerror))
+    if problems:
+        details = "; ".join(problems)
+        if pending:
+            details += "; additional paths may be affected"
+        raise UpdateError(
+            "Toolkit update blocked by file permissions. Restore ownership to your "
+            "desktop user (UID {}) and directory access, then retry without sudo. "
+            "Affected paths in {}: {}".format(uid, ascii(str(directory)), details)
+        )
+
+
 def read_current_version(toolkit_directory):
     directory = Path(toolkit_directory)
     if not directory.is_absolute() or directory.is_symlink() or not directory.is_dir():
@@ -167,15 +203,12 @@ def read_current_version(toolkit_directory):
         raise UpdateError("Could not resolve the toolkit directory") from error
     if resolved != directory:
         raise UpdateError("Toolkit directory must use its canonical path")
+    check_installation_permissions(directory)
     launcher = directory / "bc250-toolkit.sh"
     version_file = directory / "VERSION"
     for path in (launcher, version_file):
         if path.is_symlink() or not path.is_file():
             raise UpdateError("Toolkit installation is missing required regular files")
-        if path.stat().st_uid != os.geteuid():
-            raise UpdateError("Toolkit installation must be owned by the current user")
-    if directory.stat().st_uid != os.geteuid() or directory.parent.stat().st_uid != os.geteuid():
-        raise UpdateError("Toolkit directory and its parent must be owned by the current user")
     try:
         version = version_file.read_text(encoding="ascii").strip()
     except (OSError, UnicodeError) as error:
@@ -367,6 +400,7 @@ def replace_installation(target, replacement):
         raise UpdateError("Toolkit installation directory is missing or unsafe")
     if not replacement.is_dir() or replacement.is_symlink():
         raise UpdateError("Toolkit replacement directory is missing or unsafe")
+    check_installation_permissions(target)
     try:
         backup.mkdir(mode=0o700)
     except OSError as error:

@@ -7,6 +7,7 @@ SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 POWER_SH="$SCRIPT_DIR/bc250-power.sh"
 RAM_SPLIT_SH="$SCRIPT_DIR/bc250-ram-split.sh"
 SWAP_SH="$SCRIPT_DIR/bc250-swap.sh"
+SLEEP_SH="$SCRIPT_DIR/bc250-sleep.sh"
 COMPUTE_SH="$SCRIPT_DIR/bc250-40cu.sh"
 CEC_SH="$SCRIPT_DIR/bc250-cec.sh"
 STORAGE_SH="$SCRIPT_DIR/bc250-storage.sh"
@@ -935,6 +936,7 @@ show_status() {
     local failed=0 failed_list="" state detail secondary
     local storage_output="" storage_rc=0 power_output="" power_rc=0
     local ram_output="" ram_rc=0 swap_output="" swap_rc=0
+    local sleep_output="" sleep_rc=0
     local persistence_output="" persistence_rc=0 cpu_output="" cpu_rc=0
     local amdgpu_output="" amdgpu_rc=0 radv_output="" radv_rc=0
     local proton_output="" proton_rc=0 video_codec_output="" video_codec_rc=0
@@ -950,6 +952,7 @@ show_status() {
     status_script_capture power_output power_rc user "$POWER_SH" status
     status_script_capture ram_output ram_rc user "$RAM_SPLIT_SH" status
     status_script_capture swap_output swap_rc root "$SWAP_SH" verify
+    status_script_capture sleep_output sleep_rc user "$SLEEP_SH" status
     status_script_capture persistence_output persistence_rc user "$PERSISTENCE_SH" status
     status_script_capture cpu_output cpu_rc root "$POWER_SH" cpu-unlock status
     status_script_capture amdgpu_output amdgpu_rc user "$AUDIO_FIX_SH" status-json
@@ -1029,6 +1032,25 @@ show_status() {
     fi
 
     status_heading "POWER & THERMALS"
+    state=$(status_value "$sleep_output" "state: " || true)
+    mode=$(status_value "$sleep_output" "the Sleep button: " || true)
+    secondary=$(status_value "$sleep_output" "power-off: " || true)
+    profile=$(status_value "$sleep_output" "version: " || true)
+    active=$(status_value "$sleep_output" "modules: " || true)
+    if [[ "$mode" == hibernate ]]; then
+        detail=$(status_value "$sleep_output" "hibernation: " || true)
+    else
+        detail=$(status_value "$sleep_output" "S3 sleep: " || true)
+    fi
+    detail="$(status_value "$sleep_output" "ACPI integration: " || printf '%s' "$detail")"
+    case "$state:$sleep_rc" in
+        ready:0) status_row "BC-250 Sleep" "${mode:-ready}" good "${detail:-ready}; power-off ${secondary:-unknown}${profile:+; version $profile}${active:+; modules $active}" ;;
+        not-installed:1) status_row "BC-250 Sleep" "not installed" dim "optional S3 / hibernation and USB wake" ;;
+        *)
+            status_row "BC-250 Sleep" "attention" warn "${detail:-installation or status incomplete}; mode ${mode:-unknown}${active:+; modules $active}"
+            failed=1; failed_components+=("BC-250 Sleep")
+            ;;
+    esac
     enabled=$(systemctl is-enabled cyan-skillfish-governor-smu.service 2>/dev/null || true)
     active=$(systemctl is-active cyan-skillfish-governor-smu.service 2>/dev/null || true)
     detail=$(status_value "$power_output" "saved freq setting (reapplied at boot): " || true)
@@ -1508,6 +1530,7 @@ menu_graph_badge() {
         action__amdgpu) amdgpu_badge ;;
         action__graphics_setup|child__radv) radv_badge ;;
         action__video_codec_status|action__video_codec_install|action__video_codec_remove|menu__cmd_video_codec_menu) video_codec_badge ;;
+        menu__cmd_sleep_menu) component_badge "$SLEEP_SH" ;;
         action__fan_driver) fan_driver_badge ;;
         action__proton_status|action__proton_install|action__proton_update|action__proton_uninstall|menu__cmd_proton_menu) proton_badge ;;
         action__hdmi_ac3_enable|menu__cmd_audio_menu) hdmi_ac3_badge ;;
@@ -1547,6 +1570,14 @@ menu_graph_activate() {
         action__video_codec_status) run_menu_action video-codec-status ;;
         action__video_codec_install) run_menu_action video-codec-install ;;
         action__video_codec_remove) run_menu_action video-codec-remove ;;
+        action__sleep_status) run_menu_action sleep status ;;
+        action__sleep_install) run_menu_action sleep install ;;
+        action__sleep_update) run_menu_action sleep update ;;
+        action__sleep_s3) run_menu_action sleep mode s3 ;;
+        action__sleep_hibernate) run_menu_action sleep mode hibernate ;;
+        action__sleep_wake) run_menu_action sleep shutdown wake ;;
+        action__sleep_shutdown_default) run_menu_action sleep shutdown default ;;
+        action__sleep_remove) run_menu_action sleep uninstall ;;
         action__amdgpu_clean) run_menu_action amdgpu-clean ;;
         action__fan_driver) run_menu_action fan-driver ;;
         action__wifi) run_menu_action wifi ;;
@@ -1648,7 +1679,7 @@ menu_graph_render() {
                 if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
                     die "Invalid generated menu badge: menu__cmd_power_menu"
                 fi
-                items+=("Power & Thermals|${badge}|Configure power, GPU and CPU tuning, memory sensors, and fan control.")
+                items+=("Power & Thermals|${badge}|Configure power, sleep, GPU and CPU tuning, memory sensors, and fan control.")
                 targets+=("menu__cmd_power_menu")
                 badges+=("$badge")
                 if ! badge=$(menu_graph_badge menu__cmd_graphics_menu menu); then badge=; fi
@@ -1785,6 +1816,13 @@ menu_graph_render() {
                 fi
                 items+=("Power Foundation|${badge}|Install ACPI, test the GPU governor, then enable it at boot.")
                 targets+=("child__power_foundation")
+                badges+=("$badge")
+                if ! badge=$(menu_graph_badge menu__cmd_sleep_menu menu); then badge=; fi
+                if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
+                    die "Invalid generated menu badge: menu__cmd_sleep_menu"
+                fi
+                items+=("BC-250 Sleep (experimental)|${badge}|Configure real S3 sleep, disk hibernation, and USB gamepad wake.")
+                targets+=("menu__cmd_sleep_menu")
                 badges+=("$badge")
                 if ! badge=$(menu_graph_badge child__power_frequency menu); then badge=; fi
                 if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
@@ -2184,6 +2222,65 @@ menu_graph_render() {
                 targets+=("action__video_codec_remove")
                 badges+=("$badge")
                 ;;
+            menu__cmd_sleep_menu)
+                title="BC-250 Sleep (experimental)"
+                if ! badge=$(menu_graph_badge action__sleep_status read_only); then badge=; fi
+                if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
+                    die "Invalid generated menu badge: action__sleep_status"
+                fi
+                items+=("Sleep Status|${badge}|Show the selected mode, wake configuration, module state, and readiness.")
+                targets+=("action__sleep_status")
+                badges+=("$badge")
+                if ! badge=$(menu_graph_badge action__sleep_install experimental); then badge=; fi
+                if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
+                    die "Invalid generated menu badge: action__sleep_install"
+                fi
+                items+=("Install or Reinstall BC-250 Sleep v1.2.3|${badge}|Build upstream kernel helpers and configure sleep and USB wake. Reboot required.")
+                targets+=("action__sleep_install")
+                badges+=("$badge")
+                if ! badge=$(menu_graph_badge action__sleep_update install); then badge=; fi
+                if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
+                    die "Invalid generated menu badge: action__sleep_update"
+                fi
+                items+=("Repair Sleep for Running Kernel|${badge}|Rebuild missing modules and restore the S3 table after updates.")
+                targets+=("action__sleep_update")
+                badges+=("$badge")
+                if ! badge=$(menu_graph_badge action__sleep_s3 advanced); then badge=; fi
+                if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
+                    die "Invalid generated menu badge: action__sleep_s3"
+                fi
+                items+=("Select S3 Sleep|${badge}|Fast sleep and USB wake; unlocked extra CPU cores remain offline until reboot.")
+                targets+=("action__sleep_s3")
+                badges+=("$badge")
+                if ! badge=$(menu_graph_badge action__sleep_hibernate advanced); then badge=; fi
+                if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
+                    die "Invalid generated menu badge: action__sleep_hibernate"
+                fi
+                items+=("Select Hibernation|${badge}|Save the session to disk swap; slower but all unlocked cores return.")
+                targets+=("action__sleep_hibernate")
+                badges+=("$badge")
+                if ! badge=$(menu_graph_badge action__sleep_wake advanced); then badge=; fi
+                if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
+                    die "Invalid generated menu badge: action__sleep_wake"
+                fi
+                items+=("Enable USB Wake from Power Off|${badge}|Power off through upstream wake mode; start a fresh boot from a blue USB port.")
+                targets+=("action__sleep_wake")
+                badges+=("$badge")
+                if ! badge=$(menu_graph_badge action__sleep_shutdown_default cleanup); then badge=; fi
+                if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
+                    die "Invalid generated menu badge: action__sleep_shutdown_default"
+                fi
+                items+=("Restore Default Power Off|${badge}|Use normal shutdown instead of USB-wake power off.")
+                targets+=("action__sleep_shutdown_default")
+                badges+=("$badge")
+                if ! badge=$(menu_graph_badge action__sleep_remove cleanup); then badge=; fi
+                if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
+                    die "Invalid generated menu badge: action__sleep_remove"
+                fi
+                items+=("Uninstall BC-250 Sleep|${badge}|Remove upstream sleep and power-off integration; preserve settings and logs. Reboot required.")
+                targets+=("action__sleep_remove")
+                badges+=("$badge")
+                ;;
             menu__cmd_drivers_menu)
                 title="Legacy Drivers Entry"
                 if ! badge=$(menu_graph_badge action__amdgpu install); then badge=; fi
@@ -2331,6 +2428,33 @@ cmd_video_codec_menu() {
     menu_graph_open video-codec
 }
 
+cmd_sleep() {
+    require_normal_user
+    if (($# == 0)); then
+        require_terminal
+        menu_graph_open sleep
+        return
+    fi
+    case "$1" in
+        status) (($# == 1)) || die "Usage: $0 sleep status"; run_script "$SLEEP_SH" status ;;
+        install)
+            (($# == 1)) || die "Usage: $0 sleep install"
+            confirm_action "Install experimental BC-250 Sleep? Tested upstream with BIOS CPU unlock; changes kernel helpers, ACPI and power-off behavior. Reboot required." \
+                run_sudo_script "$SLEEP_SH" install ;;
+        update)
+            (($# == 1)) || die "Usage: $0 sleep update"
+            confirm_action "Repair BC-250 Sleep for the running kernel?" run_sudo_script "$SLEEP_SH" update ;;
+        uninstall)
+            (($# == 1)) || die "Usage: $0 sleep uninstall"
+            confirm_action "Remove BC-250 Sleep integration? Reboot required." run_sudo_script "$SLEEP_SH" uninstall ;;
+        mode|shutdown)
+            (($# == 2)) || die "Usage: $0 sleep mode s3|hibernate or sleep shutdown wake|default"
+            case "$1:$2" in mode:s3|mode:hibernate|shutdown:wake|shutdown:default) ;; *) die "Invalid sleep setting." ;; esac
+            confirm_action "Set BC-250 Sleep $1 to $2?" run_sudo_script "$SLEEP_SH" "$@" ;;
+        *) die "Usage: $0 sleep [status|install|update|uninstall|mode s3|mode hibernate|shutdown wake|shutdown default]" ;;
+    esac
+}
+
 cmd_unlocks_menu() {
     require_terminal
     require_normal_user
@@ -2444,7 +2568,7 @@ PY
 
 cmd_help() {
     cat << EOF
-Usage: $0 [menu|toolkit-update|toolkit-update-check|setup|auto-base-installation|graphics-setup|status|inventory-json|action OPERATION_ID|drivers|unlocks|storage-updates|interfaces|power [ENTRY]|ram|swap|compute|cpu-unlock|cec|audio-output|hdmi-ac3-enable|hdmi-ac3-revert|storage|persistence|wifi|wifi-backend|fan-driver|memory-temperature|amdgpu|amdgpu-clean|scheduler-policy|kfd-runlist|radv|helixsr-prepare [--latest] [DLSS_DLL]|helixsr-payload-status|helixsr-install TARGET_DLL|helixsr-uninstall TARGET_DLL|--all|video-codec|video-codec-status|video-codec-install|video-codec-remove|proton|proton-install|proton-update|proton-status|proton-uninstall|decky|desktop|coolercontrol|trainer|manage|help]
+Usage: $0 [menu|toolkit-update|toolkit-update-check|setup|auto-base-installation|graphics-setup|status|inventory-json|action OPERATION_ID|drivers|unlocks|storage-updates|interfaces|power [ENTRY]|sleep [ENTRY]|ram|swap|compute|cpu-unlock|cec|audio-output|hdmi-ac3-enable|hdmi-ac3-revert|storage|persistence|wifi|wifi-backend|fan-driver|memory-temperature|amdgpu|amdgpu-clean|scheduler-policy|kfd-runlist|radv|helixsr-prepare [--latest] [DLSS_DLL]|helixsr-payload-status|helixsr-install TARGET_DLL|helixsr-uninstall TARGET_DLL|--all|video-codec|video-codec-status|video-codec-install|video-codec-remove|proton|proton-install|proton-update|proton-status|proton-uninstall|decky|desktop|coolercontrol|trainer|manage|help]
 
 Run without arguments in a terminal to open the unified toolkit menu.
 Run the toolkit as the logged-in Deck user, not with sudo; child tools request
@@ -2458,6 +2582,7 @@ Commands:
   graphics-setup [--replace-unmanaged]
                          Install or resume AMDGPU and global DirectMesh / RADV
   status                 Show read-only system health
+  sleep [ENTRY]          Manage BC-250 S3 sleep, hibernation and USB wake
   inventory-json         Emit versioned JSON component inventory for automation
   frontend-capabilities-json
                          Report source version and supported frontend CLI routes
@@ -2512,6 +2637,9 @@ Commands:
   proton-status          Verify the installed GE-Proton compatibility tool
   proton-uninstall       Confirm and remove GE-Proton; preserve prefixes/saves
   decky                  Confirm and run the Decky plugin installer
+  decky status           Show Decky plugin and Loader status
+  decky repair-loader stable|prerelease
+                         Reinstall Decky Loader on the selected release channel
   desktop                Confirm and run the Plasma desktop-control installer
   coolercontrol          Install the CoolerControl daemon and local Web UI
   trainer                Download and install the latest BC250 Trainer release
@@ -2617,6 +2745,7 @@ case "$command_name" in
         ;;
     ram) (($# == 0)) || die "Usage: $0 ram"; run_script "$RAM_SPLIT_SH" menu ;;
     swap) (($# == 0)) || die "Usage: $0 swap"; run_sudo_script "$SWAP_SH" menu ;;
+    sleep) cmd_sleep "$@" ;;
     compute) (($# == 0)) || die "Usage: $0 compute"; run_sudo_script "$COMPUTE_SH" menu ;;
     cpu-unlock) (($# == 0)) || die "Usage: $0 cpu-unlock"; run_sudo_script "$POWER_SH" cpu-unlock menu ;;
     cec) (($# == 0)) || die "Usage: $0 cec"; require_normal_user; run_script "$CEC_SH" menu ;;
@@ -2672,7 +2801,18 @@ case "$command_name" in
     proton-update) (($# == 0)) || die "Usage: $0 proton-update"; update_proton ;;
     proton-status) (($# == 0)) || die "Usage: $0 proton-status"; require_normal_user; run_script "$PROTON_SH" status ;;
     proton-uninstall) (($# == 0)) || die "Usage: $0 proton-uninstall"; uninstall_proton ;;
-    decky) (($# == 0)) || die "Usage: $0 decky"; install_decky ;;
+    decky)
+        require_normal_user
+        if (($# == 0)); then
+            install_decky
+        elif (($# == 1)) && [[ "$1" == status ]]; then
+            run_script "$DECKY_INSTALL_SH" status
+        elif (($# == 2)) && [[ "$1" == repair-loader && "$2" =~ ^(stable|prerelease)$ ]]; then
+            run_script "$DECKY_INSTALL_SH" "$@"
+        else
+            die "Usage: $0 decky [status|repair-loader stable|repair-loader prerelease]"
+        fi
+        ;;
     desktop) (($# == 0)) || die "Usage: $0 desktop"; install_desktop ;;
     coolercontrol) (($# == 0)) || die "Usage: $0 coolercontrol"; install_coolercontrol ;;
     trainer) (($# == 0)) || die "Usage: $0 trainer"; install_trainer ;;

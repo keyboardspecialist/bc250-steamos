@@ -83,6 +83,21 @@ The updater completes these tasks:
 6. Remove the staging data and the previous directory.
 7. Restart the toolkit.
 
+The updater checks file and directory ownership before downloading the release.
+If it reports permission problems (for example, a root-owned
+`bc250-cu-live-manager.sh` or `.build/` directory), restore ownership of your
+desktop user's toolkit copy and retry the update as that user:
+
+```bash
+toolkit_dir="$HOME/.local/share/bc250-fixes/bc250-steamos"
+sudo chown -Rh -- "$(id -u):$(id -g)" "$toolkit_dir"
+```
+
+Use your actual toolkit path if installed elsewhere. If the warning names the
+toolkit's parent directory, correct its ownership separately. For directories
+with insufficient access, restore owner permissions with `chmod u+rwx` on the
+affected directories.
+
 Print update status as JSON:
 
 ```bash
@@ -281,6 +296,36 @@ Open the menu:
 
 Reboot after ACPI installation. Test GPU workloads before you enable the
 governor at startup.
+
+### BC-250 Sleep (experimental)
+
+Open **Power & Thermals > BC-250 Sleep** in the main toolkit menu, or run
+`./bc250-toolkit.sh sleep`. This installs
+[superkeka/bc250-sleep v1.2.3](https://github.com/superkeka/bc250-sleep/tree/v1.2.3),
+including its kernel helpers and automatic rebuild service for SteamOS updates.
+The toolkit keeps the S3 table alongside its existing C/P-state ACPI tables.
+
+| Mode | Behavior |
+|---|---|
+| S3 | Fast suspend and USB wake; the two unlocked CPU cores stay offline until reboot. |
+| Hibernation | Saves the session to disk swap; slower, but all unlocked cores return. |
+| USB-wake power off | Powers off without saving a session; a USB gamepad can start a fresh boot. |
+
+Upstream tested sleep on SteamOS with the CPU unlock done in the BIOS. S3
+requires a P3.00-based BIOS; hibernation requires disk swap (zram alone is
+insufficient). Wake devices must use a blue USB 3.0 port; Bluetooth wake is
+unsupported. Reboot after installation and check **System Health** before
+testing sleep.
+
+```bash
+./bc250-toolkit.sh sleep install
+./bc250-toolkit.sh sleep status
+./bc250-toolkit.sh sleep update
+./bc250-toolkit.sh sleep uninstall
+```
+
+The menu also allows switching sleep and power-off modes. Remove BC-250 Sleep
+before removing the shared power-management ACPI integration.
 
 ### GPU tuning
 
@@ -756,6 +801,11 @@ matrix, remaining limits, sensor provenance, and validation results.
 status, GPU tuning, CPU tuning, compute units, HDMI audio, and CEC.
 
 Install it from **Control Interfaces > Decky Plugin**.
+
+If the Decky icon disappears after a Steam Client beta/preview update, use
+`./bc250-toolkit.sh decky status` to check the Loader, and
+`./bc250-toolkit.sh decky repair-loader prerelease` to reinstall the Loader
+without rebuilding the plugin. See the Decky README for channel selection.
 
 See [`decky-plugin/README.md`](decky-plugin/README.md) for build and service
 details.

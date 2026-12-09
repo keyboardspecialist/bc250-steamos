@@ -58,6 +58,10 @@ BIN_DIR="$ROOT_DATA_DIR/bin"
 ACPI_DIR="$ROOT_DATA_DIR/acpi"
 CPIO_MASTER="$ACPI_DIR/acpi_override.cpio"
 CPIO_BOOT="/boot/acpi_override.cpio"
+SLEEP_DROPIN="/etc/systemd/system/systemd-suspend.service.d/bc250-sleep.conf"
+SLEEP_TABLE="/etc/bc250-sleep/SSDT-S3.aml"
+SLEEP_ARCHIVE_TOOL="/etc/bc250-sleep/acpi-archive.py"
+SLEEP_GRUB_DEFAULT="/etc/default/grub.d/bc250-sleep-acpi.cfg"
 ACPI_READY="$ACPI_DIR/boot-ready"
 ACPI_PAYLOAD_MARKER="$ACPI_DIR/payload-version"
 ACPI_PAYLOAD_VERSION="universal-6c8c-v1"
@@ -480,7 +484,7 @@ acpi_boot_ready() {
     local ready=""
     acpi_payload_current || return 1
     [[ -f "$CPIO_MASTER" && -f "$CPIO_BOOT" && -f "$ACPI_READY" ]] || return 1
-    cmp -s "$CPIO_MASTER" "$CPIO_BOOT" || return 1
+    acpi_boot_archive_matches || return 1
     IFS= read -r ready < "$ACPI_READY" || return 1
     [[ "$ready" == "$(current_os_build)" ]] || return 1
     grep -q '^GRUB_EARLY_INITRD_LINUX_CUSTOM="acpi_override.cpio"' \
@@ -777,10 +781,39 @@ build_acpi_payload() {
     log "Master cpio -> $CPIO_MASTER ($ACPI_PAYLOAD_VERSION)"
 }
 
+compose_acpi_boot_archive() {
+    local output="$1"
+    if [[ -f "$SLEEP_DROPIN" ]]; then
+        [[ -s "$SLEEP_TABLE" && ! -L "$SLEEP_TABLE" \
+            && -f "$SLEEP_ARCHIVE_TOOL" && ! -L "$SLEEP_ARCHIVE_TOOL" ]] || return 1
+        # Keep the checksummed C/P-state master intact. The upstream tool
+        # adds just SSDT-S3 to the boot copy, rather than modifying the master.
+        python3 -I "$SLEEP_ARCHIVE_TOOL" add "$CPIO_MASTER" "$SLEEP_TABLE" "$output" \
+            || return 1
+        chmod 0644 "$output"
+    else
+        install -m 0644 "$CPIO_MASTER" "$output"
+    fi
+}
+
+acpi_boot_archive_matches() {
+    if [[ ! -f "$SLEEP_DROPIN" ]]; then
+        cmp -s "$CPIO_MASTER" "$CPIO_BOOT"
+        return
+    fi
+    local work rc=0
+    work=$(mktemp -d) || return 1
+    compose_acpi_boot_archive "$work/archive" \
+        && cmp -s "$work/archive" "$CPIO_BOOT" || rc=$?
+    rm -rf -- "$work"
+    return "$rc"
+}
+
 install_acpi_boot_archive() {
     local boot_tmp="${CPIO_BOOT}.tmp.$$"
     TEMP_FILES+=("$boot_tmp")
-    install -o root -g root -m 0644 "$CPIO_MASTER" "$boot_tmp"
+    compose_acpi_boot_archive "$boot_tmp" \
+        || die "Unable to compose the ACPI boot archive with the BC-250 Sleep table."
     sync "$boot_tmp"
     mv -f "$boot_tmp" "$CPIO_BOOT"
     sync "${CPIO_BOOT%/*}"
@@ -813,6 +846,12 @@ cmd_acpi() {
     printf '%s\n' 'GRUB_EARLY_INITRD_LINUX_CUSTOM="acpi_override.cpio"' \
         > "$GRUB_ACPI_DEFAULT"
     log "GRUB_EARLY_INITRD_LINUX_CUSTOM set in $GRUB_ACPI_DEFAULT"
+    # Upstream creates this drop-in only when no ACPI archive exists. Once
+    # our power foundation owns the shared archive, avoid loading it twice.
+    if [[ -f "$SLEEP_GRUB_DEFAULT" && ! -L "$SLEEP_GRUB_DEFAULT" ]] \
+        && [[ "$(< "$SLEEP_GRUB_DEFAULT")" == 'GRUB_EARLY_INITRD_LINUX_CUSTOM="${GRUB_EARLY_INITRD_LINUX_CUSTOM:-} acpi_override.cpio"' ]]; then
+        rm -f "$SLEEP_GRUB_DEFAULT"
+    fi
 
     log "Regenerating GRUB config..."
     if command -v update-grub >/dev/null 2>&1; then
@@ -845,7 +884,13 @@ GRUB_ACPI_DEFAULT="$GRUB_ACPI_DEFAULT"
 GRUB_CONFIG_LOCK="$GRUB_CONFIG_LOCK"
 PAYLOAD_MARKER="$ACPI_PAYLOAD_MARKER"
 MASTER_CPIO="$CPIO_MASTER"
+CPIO_MASTER="$CPIO_MASTER"
+CPIO_BOOT="$CPIO_BOOT"
+SLEEP_DROPIN="$SLEEP_DROPIN"
+SLEEP_TABLE="$SLEEP_TABLE"
+SLEEP_ARCHIVE_TOOL="$SLEEP_ARCHIVE_TOOL"
 LIFECYCLE_LOCK="$ACPI_LIFECYCLE_LOCK"
+$(declare -f compose_acpi_boot_archive acpi_boot_archive_matches)
 current_os_build() {
     if [[ -r /etc/os-release ]]; then
         ( . /etc/os-release; printf '%s\n' "\${BUILD_ID:-\${VERSION_ID:-unknown}}" )
@@ -882,7 +927,7 @@ if [[ -n "\$extra" || ! "\$expected_archive_hash" =~ ^[0-9a-f]{64}$ \
     exit 1
 fi
 
-if [[ ! -f $CPIO_BOOT ]] || ! cmp -s "$CPIO_MASTER" "$CPIO_BOOT" \
+if [[ ! -f $CPIO_BOOT ]] || ! acpi_boot_archive_matches \
    || ! grep -q '^GRUB_EARLY_INITRD_LINUX_CUSTOM="acpi_override.cpio"' "\$GRUB_ACPI_DEFAULT" 2>/dev/null \
    || ! grep -q acpi_override.cpio "\$GRUB_CFG" 2>/dev/null; then
     if steamos-readonly status 2>/dev/null | grep -qi enabled; then
@@ -890,7 +935,7 @@ if [[ ! -f $CPIO_BOOT ]] || ! cmp -s "$CPIO_MASTER" "$CPIO_BOOT" \
         ROOTFS_WAS_READONLY=1
     fi
     BOOT_TMP="${CPIO_BOOT}.tmp.\$\$"
-    install -o root -g root -m 0644 "\$MASTER_CPIO" "\$BOOT_TMP"
+    compose_acpi_boot_archive "\$BOOT_TMP"
     sync "\$BOOT_TMP"
     mv -f "\$BOOT_TMP" "$CPIO_BOOT"
     BOOT_TMP=""
@@ -911,7 +956,7 @@ if [[ ! -f $CPIO_BOOT ]] || ! cmp -s "$CPIO_MASTER" "$CPIO_BOOT" \
         exit 1
     fi
 fi
-if [[ -f $CPIO_BOOT ]] && cmp -s "$CPIO_MASTER" "$CPIO_BOOT" \
+if [[ -f $CPIO_BOOT ]] && acpi_boot_archive_matches \
    && grep -q '^GRUB_EARLY_INITRD_LINUX_CUSTOM="acpi_override.cpio"' "\$GRUB_ACPI_DEFAULT" 2>/dev/null \
    && grep -q acpi_override.cpio "\$GRUB_CFG" 2>/dev/null; then
     current_os_build > "\$READY_MARKER"
@@ -929,6 +974,7 @@ Description=BC-250 ACPI override self-heal (restore after SteamOS updates)
 Requires=$RECOVERY_SVC
 Wants=steamos-post-update.service
 After=$RECOVERY_SVC local-fs.target steamos-post-update.service
+Before=bc250-sleep-boot.service bc250-sleep-update.service
 RequiresMountsFor=$ROOT_DATA_DIR
 
 [Service]
@@ -2615,7 +2661,8 @@ cmd_enable() {
 other_power_payload_is_installed() {
     [[ -e "$HEAL_UNIT" || -e "$CPUFREQ_UNIT" || -e "$GOV_UNIT" \
         || -e "$RESTORE_UNIT" || -e "$OC_UNIT" || -e "$SMT_UNIT" || -e "$GRUB_ACPI_DEFAULT" \
-        || -e "$CPIO_BOOT" || -e "$DBUS_POLICY" \
+        || ( -e "$CPIO_BOOT" && ! -f "$SLEEP_DROPIN" && ! -f "$SLEEP_GRUB_DEFAULT" ) \
+        || -e "$DBUS_POLICY" \
         || -e "$HEAL_HELPER" || -e "$GOV_BIN" || -e "$PERF_BIN" \
         || -e "$RESTORE_BIN" || -e "$OC_DIR/bc250_apply.py" \
         || -e "$OC_DIR/bc250_smu" || -e "$LEGACY_HEAL_HELPER" \
@@ -3092,6 +3139,8 @@ EOF
 cmd_uninstall() {
     require_root
     local acpi_reverted=0 cpu_reverted=0
+    [[ ! -f "$SLEEP_DROPIN" ]] \
+        || die "Uninstall BC-250 Sleep first; it shares the ACPI boot archive."
 
     core_unlock_lifecycle_lock || return $?
     if [[ -e "$CORE_UNLOCK_UNIT" || -e "$CORE_UNLOCK_BIN" \

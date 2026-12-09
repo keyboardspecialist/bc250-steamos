@@ -61,8 +61,8 @@ action__status -.-> menu__cmd_power_menu
 
 The ten configured targets contain:
 
-- 43 authored menus and 245 selectable nodes
-- 263 navigation links and 9 dependency links
+- 44 authored menus and 255 selectable nodes
+- 273 navigation links and 9 dependency links
 - no forward-navigation or dependency cycles
 - no sibling-category detours
 - no parallel choices to the same destination

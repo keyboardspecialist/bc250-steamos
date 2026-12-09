@@ -4,8 +4,8 @@
 # BC-250 GPU compute-unit unlock for SteamOS 3.8.x via the runtime UMR route.
 #
 # Runtime assets are split between the home-backed source tree and root storage:
-#   ~/.local/share/bc250-fixes/bc250-steamos  source/build tree
-#   /var/lib/bc250-control                    trusted executables + UMR database
+#   ~/.local/share/bc250-fixes/bc250-steamos  toolkit source tree
+#   /var/lib/bc250-control                    UMR build tree, trusted executables + database
 #   /etc                                      systemd unit + boot table config
 # SteamOS updates replace /usr and selectively retain /etc. The installer adds
 # toolkit-owned system files to SteamOS's atomic-update keep list.
@@ -36,7 +36,7 @@
 #
 # Usage (run as root):
 #   ./bc250-40cu.sh check      board / debugfs / install state
-#   ./bc250-40cu.sh prep       deps + build umr into the persistent checkout
+#   ./bc250-40cu.sh prep       deps + build umr in privileged storage
 #   ./bc250-40cu.sh manager    launch the live-manager TUI correctly
 #   ./bc250-40cu.sh persist    relocate service off the wipeable rootfs
 #   ./bc250-40cu.sh verify     registers + service + guidance
@@ -72,10 +72,10 @@ UMR_BIN="$UMR_PREFIX/bin/umr"
 UMR_DATABASE="$UMR_PREFIX/share/umr/database"
 OLD_UMR_PREFIX="$PREFIX"
 LEGACY_ETC_UMR_PREFIX="/etc/bc250-control/umr"
-MANAGER_SH="$PREFIX/bc250-cu-live-manager.sh"
+LEGACY_MANAGER_SH="$PREFIX/bc250-cu-live-manager.sh"
 MANAGER_URL="https://raw.githubusercontent.com/WinnieLV/bc250-cu-live-manager/refs/heads/main/bc250-cu-live-manager.sh"
 UMR_GIT="https://gitlab.freedesktop.org/tomstdenis/umr.git"
-SRC="$PREFIX/.build/umr"
+SRC="$ROOT_DATA_DIR/.build/umr"
 BLD="$SRC/b"
 SERVICE="/etc/systemd/system/bc250-cu-live-manager.service"
 SERVICE_CONF="/etc/bc250-cu-live-manager.conf"
@@ -392,7 +392,7 @@ cmd_check() {
     if [[ -x "$UMR_BIN" ]]; then log "Persistent umr: $UMR_BIN"
     else warn "No umr at $UMR_BIN -- run: $0 prep"; fi
     if [[ -f "$PERSIST_MANAGER_BIN" ]]; then log "Trusted manager installed."
-    elif [[ -f "$MANAGER_SH" ]]; then warn "Manager is cached but not installed to trusted storage."
+    elif [[ -f "$LEGACY_MANAGER_SH" ]]; then warn "Manager is cached but not installed to trusted storage."
     else warn "Manager not fetched yet."; fi
     if [[ -f "$SERVICE" ]]; then
         log "Boot service installed: $(systemctl is-enabled bc250-cu-live-manager.service 2>/dev/null || echo present)"
@@ -407,7 +407,7 @@ cmd_prep() {
     require_root
     migrate_legacy_data
     migrate_home_umr
-    mkdir -p "$UMR_PREFIX/bin" "$PREFIX/.build"
+    mkdir -p "$UMR_PREFIX/bin" "$(dirname "$SRC")"
     unlock_rootfs
 
     if ! pacman-key --list-keys >/dev/null 2>&1; then
@@ -490,6 +490,28 @@ cmd_prep() {
 }
 
 # =============================== manager ==================================
+ensure_manager_installed() {
+    if [[ -x "$PERSIST_MANAGER_BIN" && -f "$PERSIST_MANAGER_BIN" && ! -L "$PERSIST_MANAGER_BIN" ]]; then
+        return 0
+    fi
+    if [[ -f "$LEGACY_MANAGER_SH" && ! -L "$LEGACY_MANAGER_SH" ]]; then
+        log "Installing previously cached bc250-cu-live-manager..."
+        install -D -o root -g root -m 0755 "$LEGACY_MANAGER_SH" "$PERSIST_MANAGER_BIN"
+        return
+    fi
+
+    local download
+    log "Fetching bc250-cu-live-manager into trusted storage..."
+    install -d -o root -g root -m 0755 "$(dirname "$PERSIST_MANAGER_BIN")"
+    download=$(mktemp "${PERSIST_MANAGER_BIN}.download.XXXXXX")
+    if ! curl -fL -o "$download" "$MANAGER_URL" \
+        || ! chmod 0755 "$download" \
+        || ! mv -T -- "$download" "$PERSIST_MANAGER_BIN"; then
+        rm -f -- "$download"
+        die "Could not install bc250-cu-live-manager."
+    fi
+}
+
 cmd_manager() {
     require_root
     migrate_legacy_data
@@ -497,12 +519,7 @@ cmd_manager() {
     recover_update_settings
     [[ -x "$UMR_BIN" ]] || die "No umr at $UMR_BIN -- run: $0 prep"
 
-    if [[ ! -f "$MANAGER_SH" ]]; then
-        log "Fetching bc250-cu-live-manager..."
-        curl -fL -o "$MANAGER_SH" "$MANAGER_URL"
-        chmod +x "$MANAGER_SH"
-    fi
-    install -D -o root -g root -m 0755 "$MANAGER_SH" "$PERSIST_MANAGER_BIN"
+    ensure_manager_installed
 
     cat << 'EOT'
 ------------------------------------------------------------------------
@@ -547,12 +564,12 @@ cmd_persist() {
     if [[ -f "$ROOTFS_MANAGER_BIN" ]]; then
         log "Relocating service binary off the wipeable rootfs..."
         install -D -o root -g root -m 0755 "$ROOTFS_MANAGER_BIN" "$PERSIST_MANAGER_BIN"
-    elif [[ -f "$MANAGER_SH" && ! -f "$PERSIST_MANAGER_BIN" ]]; then
+    elif [[ -f "$LEGACY_MANAGER_SH" && ! -L "$LEGACY_MANAGER_SH" && ! -f "$PERSIST_MANAGER_BIN" ]]; then
         warn "/usr/local copy missing (already wiped?); using cached manager script."
-        install -D -o root -g root -m 0755 "$MANAGER_SH" "$PERSIST_MANAGER_BIN"
+        install -D -o root -g root -m 0755 "$LEGACY_MANAGER_SH" "$PERSIST_MANAGER_BIN"
     fi
     [[ -f "$PERSIST_MANAGER_BIN" ]] \
-        || die "No manager binary found anywhere ($ROOTFS_MANAGER_BIN, $MANAGER_SH). Re-run: $0 manager"
+        || die "No manager binary found anywhere ($ROOTFS_MANAGER_BIN, $LEGACY_MANAGER_SH). Re-run: $0 manager"
     chown root:root "$PERSIST_MANAGER_BIN"
     chmod 755 "$PERSIST_MANAGER_BIN"
 
@@ -768,6 +785,7 @@ COMMANDS (setup order)
   all       check + prep + manager.
 
 FILE MAP
+  /var/lib/bc250-control/.build/umr     UMR source and build cache
   /var/lib/bc250-control/umr/bin/umr     trusted umr build
   /var/lib/bc250-control/umr/share/umr/  ASIC database
   /var/lib/bc250-control/helper/bc250-cu-live-manager
@@ -834,7 +852,7 @@ compute_menu_graph_render() {
                 if [[ "$badge" == *"|"* || "$badge" == *$'\n'* ]]; then
                     die "Invalid generated menu badge: action__prep"
                 fi
-                items+=("Step 1 - Build umr|${badge}|Deps + build under the hidden toolkit directory. Unlocks rootfs; takes a few minutes.")
+                items+=("Step 1 - Build umr|${badge}|Deps + build in privileged persistent storage. Unlocks rootfs; takes a few minutes.")
                 targets+=("action__prep")
                 badges+=("$badge")
                 if ! badge=$(compute_menu_graph_badge action__manager advanced); then badge=; fi

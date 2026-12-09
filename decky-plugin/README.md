@@ -194,6 +194,27 @@ installations are not replaced. Loader 3.2.8 was found on the audit host.
 UI **4.16.5** contains upstream Steam frontend compatibility fixes. Building
 successfully does not prove compatibility with every Steam client.
 
+### Missing Decky icon after a Steam update
+
+Steam Client beta/preview updates can break Decky's Quick Access tab while
+`plugin_loader.service` is still running. This occurred on SteamOS Main with
+kernel 7.3.1 ([upstream issue #1017](https://github.com/SteamDeckHomebrew/decky-loader/issues/1017)).
+Decky [4.0.0 prerelease](https://github.com/SteamDeckHomebrew/decky-loader/releases/tag/v4.0.0-pre1)
+introduced support for the newer Steam beta client.
+
+From the toolkit directory, check the installed Loader and repair it on the
+appropriate channel without rebuilding or removing your plugins:
+
+```bash
+./bc250-toolkit.sh decky status
+./bc250-toolkit.sh decky repair-loader prerelease
+```
+
+Use `repair-loader stable` if you are using the stable Steam Client. The
+repair downloads the checksum-verified upstream installer for that channel.
+Restart Steam or return to Gaming Mode afterward and check the Quick Access
+icon. A running service alone cannot verify that the Steam UI is compatible.
+
 ## Build
 
 ```bash

@@ -18,7 +18,7 @@ import tempfile
 
 INVENTORY_COMPONENTS = {
     "storage", "audio", "fan", "aic", "ram", "proton", "trainer", "desktop",
-    "decky", "coolercontrol", "cec", "ac3", "power", "swap", "compute",
+    "decky", "coolercontrol", "cec", "ac3", "sleep", "power", "swap", "compute",
     "helixsr", "native-mesh", "video-codec", "mesh",
 }
 COMPONENTS = INVENTORY_COMPONENTS | {
