@@ -133,6 +133,7 @@ override.
 | `0002-gfx1013-compute-gfxoff-guard.patch` | Manage GFXOFF across the BC-250 compute lifecycle |
 | `0003-gfx1013-scoped-pasid-type0.patch` | Scope type-0 invalidation to the GFX1013 PASID path |
 | `bc250-gfx1013-attestation.patch` | Expose the loaded repair commit as a read-only module parameter |
+| `bc250-amdgpu-live-vm-flush-7.2.patch` | Opt-in `AMDGPU_VM_OP_BC250_FLUSH` port for KytyPS5-Native (`BC250_LIVE_VM_FLUSH=1`, kernel 7.2) |
 | `bc250-kfd-flush-by-runlist-6.16.patch` / `6.18.patch` | Add the opt-in BC-250 KFD HWS runlist TLB flush; 7.2 and 7.3 retain the 6.18 patch API |
 | `bc250-dcn201-pcon-hdmi21.patch` | Opt-in DP-to-HDMI 2.1 PCON support on DCN201 for kernels 7.2 and 7.3 |
 | `bc250-dcn201-dsc-enable.patch` | Opt-in DSC resources on DCN201 for kernels 7.2 and 7.3 |
@@ -214,6 +215,20 @@ or with `../bc250-toolkit.sh kfd-runlist`. Enabling writes
 `amdgpu.bc250_flush_by_runlist=1` and requires a reboot. The toolkit refuses to
 enable it while policy `2` is configured. RADV setup can replace the workaround
 with policy `2`; the two options are never emitted together.
+
+### Experimental Live VM Flush (KytyPS5-Native, kernel 7.2)
+
+An opt-in port of MastaG's `linux-cachyos-bc250` patches 0036 and 0038
+(`AMDGPU_VM_OP_BC250_FLUSH`) to Valve's 7.2 kernel. KytyPS5-Native uses the op
+(`KYTY_NATIVE_GPU_STREAM_LIVE_FLUSH`, default 2 for GTA VI) to make page-table
+updates visible to GPU work already running, instead of ending its streamed
+command chains at each update. The op does nothing unless userspace calls it;
+`amdgpu.bc250_vm_flush=0` refuses it and `bc250_vm_flush_stats` counts calls,
+waits, timeouts, and credits.
+
+Build it with `BC250_LIVE_VM_FLUSH=1 ./patch-driver.sh`. Without the variable the
+build removes the patch from the tree again. Kernel 7.3 is not ported; the build
+stops if the variable is set there.
 
 ## Commands
 

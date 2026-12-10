@@ -567,6 +567,37 @@ grep -qF "module_param(bc250_flush_by_runlist" "$KFD_DQM" \
     && grep -qF "int kfd_bc250_flush_tlb_by_runlist" "$KFD_DQM_HEADER" \
     || die "BC-250 KFD runlist TLB-flush patch postcondition failed"
 
+step "apply BC-250 live VM flush op (opt-in, kernel 7.2)"
+# Port of MastaG's linux-cachyos-bc250 0036 + 0038 (AMDGPU_VM_OP_BC250_FLUSH):
+# lets KytyPS5-Native make page-table updates visible to GPU work already
+# running instead of ending its command chains. Inert unless userspace calls
+# the op; amdgpu.bc250_vm_flush=0 refuses it. Off unless BC250_LIVE_VM_FLUSH=1.
+LIVE_FLUSH_PATCH=$HERE/bc250-amdgpu-live-vm-flush-7.2.patch
+LIVE_FLUSH_GMC=drivers/gpu/drm/amd/amdgpu/amdgpu_gmc.h
+LIVE_FLUSH_PRESENT=0
+grep -qF "bc250_flush_vmid" "$LIVE_FLUSH_GMC" && LIVE_FLUSH_PRESENT=1
+if [ "${BC250_LIVE_VM_FLUSH:-0}" != 1 ]; then
+    if [ "$LIVE_FLUSH_PRESENT" = 1 ]; then
+        patch -p1 -R --fuzz=0 --dry-run -s -f < "$LIVE_FLUSH_PATCH" >/dev/null 2>&1 \
+            || die_tree_drift "BC-250 live VM flush patch is present but cannot be reverted cleanly"
+        patch -p1 -R --fuzz=0 -s < "$LIVE_FLUSH_PATCH"
+        echo "BC-250 live VM flush op removed (not selected)"
+    else
+        echo "BC-250 live VM flush op not selected (BC250_LIVE_VM_FLUSH=1 builds it)"
+    fi
+elif [[ "$BASE" != 7.2.* ]]; then
+    die "BC250_LIVE_VM_FLUSH=1 is only ported to kernel 7.2 (this tree: $BASE)"
+elif [ "$LIVE_FLUSH_PRESENT" = 1 ]; then
+    echo "BC-250 live VM flush op already applied"
+elif patch -p1 --fuzz=0 --dry-run -s -f < "$LIVE_FLUSH_PATCH" >/dev/null 2>&1; then
+    patch -p1 --fuzz=0 -s < "$LIVE_FLUSH_PATCH"
+    echo "BC-250 live VM flush op applied (amdgpu.bc250_vm_flush, default 2)"
+else
+    die_tree_drift "BC-250 live VM flush patch does not apply exactly — tree has drifted"
+fi
+rm -f drivers/gpu/drm/amd/amdgpu/{amdgpu_gmc.h,amdgpu_vm.c,amdgpu_vm.h,amdgpu_vm_sdma.c,gmc_v10_0.c}.orig \
+    include/uapi/drm/amdgpu_drm.h.orig
+
 step "apply DCN201 DP-HDMI 2.1 PCON support"
 PCON_SOURCE=drivers/gpu/drm/amd/display/dc/resource/dcn201/dcn201_resource.c
 if [ -n "$PCON_PATCH" ]; then

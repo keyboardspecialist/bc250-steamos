@@ -55,6 +55,7 @@ GFX1013_ATTESTATION_PATCH = (
 )
 DCN201_PCON_PATCH = ROOT / "bc250-audio-fix/bc250-dcn201-pcon-hdmi21.patch"
 DCN201_DSC_PATCH = ROOT / "bc250-audio-fix/bc250-dcn201-dsc-enable.patch"
+LIVE_VM_FLUSH_PATCH = ROOT / "bc250-audio-fix/bc250-amdgpu-live-vm-flush-7.2.patch"
 
 
 class DriverLifecycleTests(unittest.TestCase):
@@ -1137,6 +1138,21 @@ int main(void) {
             self.assertIn("KFD_SCHED_POLICY_HWS_NO_OVERSUBSCRIPTION", patch)
             self.assertIn("shared_resources.enable_mes", patch)
             self.assertIn("dqm->active_runlist", patch)
+
+    def test_amdgpu_build_offers_opt_in_live_vm_flush(self):
+        builder = (ROOT / "bc250-audio-fix/build.sh").read_text(encoding="utf-8")
+        patch = LIVE_VM_FLUSH_PATCH.read_text(encoding="utf-8")
+
+        self.assertIn(LIVE_VM_FLUSH_PATCH.name, builder)
+        self.assertIn('"${BC250_LIVE_VM_FLUSH:-0}" != 1', builder)
+        self.assertIn('[[ "$BASE" != 7.2.* ]]', builder)
+        self.assertLess(
+            builder.index("BC-250 KFD runlist TLB-flush patch postcondition failed"),
+            builder.index(LIVE_VM_FLUSH_PATCH.name),
+        )
+        self.assertIn("From: MastaG", patch)
+        self.assertIn("module_param_named(bc250_vm_flush, amdgpu_bc250_vm_flush, int, 0644)", patch)
+        self.assertIn("AMDGPU_VM_OP_BC250_FLUSH", patch)
 
     def test_async_compute_scheduler_policy_status_is_verified(self):
         with tempfile.TemporaryDirectory() as directory:
