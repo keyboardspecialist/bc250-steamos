@@ -60,6 +60,16 @@ class PrivateSignedPackagesTests(unittest.TestCase):
             f"case \"$1\" in DBPath) echo '{self.root}/sysdb/' ;; "
             f"CacheDir) echo '{self.cache}/' ;; esac\n",
         )
+        # CI runners keep the temp dir on the root filesystem, which the helper
+        # rightly refuses; report a distinct device for "/" unless a test
+        # simulates the rootfs itself.
+        self.tool(
+            "stat",
+            "#!/bin/sh\n"
+            'for arg do last=$arg; done\n'
+            '[ "$last" = / ] && { echo 4294967295; exit 0; }\n'
+            f"exec {shutil.which('stat')} \"$@\"\n",
+        )
         for name in ("libdep", "cmake", "clang", "lld"):
             self.package(name)
         self.target = self.root / "private"
