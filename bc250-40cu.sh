@@ -190,8 +190,13 @@ relock_rootfs() {
         RO_WAS_DISABLED=0
     fi
 }
+PRIVATE_TOOLS_DIR=""
 cleanup() {
     tui_show_cursor
+    if [[ -n "$PRIVATE_TOOLS_DIR" && -d "$PRIVATE_TOOLS_DIR" && ! -L "$PRIVATE_TOOLS_DIR" ]]; then
+        rm -rf -- "$PRIVATE_TOOLS_DIR"
+        PRIVATE_TOOLS_DIR=""
+    fi
     if [[ $DEBUGFS_MOUNTED -eq 1 ]]; then
         umount /sys/kernel/debug 2>/dev/null || true
         DEBUGFS_MOUNTED=0
@@ -402,6 +407,75 @@ cmd_check() {
     [[ -f "$SERVICE_CONF" ]] && log "Boot table saved: $(grep BC250_WGP_MASKS "$SERVICE_CONF" || true)"
 }
 
+# >>> private_signed_packages (keep byte-identical across toolkit scripts)
+# Unpack signed SteamOS packages into a private prefix instead of installing
+# them: the SteamOS rootfs has only a few hundred MiB free, and an image update
+# replaces it anyway. pacman downloads and signature-checks the archives into
+# its cache, which SteamOS keeps on /home. A throwaway --dbpath holds fresh sync
+# databases, so the read-only rootfs and the system package database stay
+# untouched. The caller creates <dir> (root-owned, off the rootfs) and removes
+# it afterwards; the packages land in <dir>/usr.
+# Usage: private_signed_packages <dir> [--deps] <package>...
+#   --deps also unpacks the runtime dependencies this system lacks.
+private_signed_packages() {
+    local dir=$1 resolve=0 db listing file found cache free_kib
+    local -a wanted=() files=() caches=()
+    shift
+    if [[ "${1:-}" == --deps ]]; then
+        resolve=1
+        shift
+    fi
+    [[ $# -gt 0 ]] || die "No private SteamOS packages were requested."
+    [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] \
+        || die "Private package directory is missing or unsafe: $dir"
+    [[ "$(stat -c %d -- "$dir")" != "$(stat -c %d /)" ]] \
+        || die "Refusing to unpack $* onto the nearly full root filesystem: $dir"
+    free_kib=$(df -Pk -- "$dir" | awk 'NR == 2 { print $4 }')
+    [[ "$free_kib" =~ ^[0-9]+$ && $free_kib -ge 1048576 ]] \
+        || die "Private build tools need 1 GiB free in $dir."
+    db="$dir/.pacman-db"
+    listing=$(pacman-conf DBPath) && [[ -d "${listing%/}/local" ]] \
+        || die "Could not locate the system pacman database."
+    mkdir -m 0700 -- "$db" && ln -s -- "${listing%/}/local" "$db/local" \
+        || die "Could not prepare a private pacman database in $dir."
+    { pacman-key --init && pacman-key --populate; } >/dev/null \
+        || die "Could not prepare the SteamOS package signing keys."
+    log "Refreshing SteamOS package databases for private $*..."
+    pacman --dbpath "$db" -Sy --noconfirm >/dev/null \
+        || die "Could not refresh the SteamOS package databases."
+    wanted=("$@")
+    if [[ $resolve -eq 1 ]]; then
+        listing=$(pacman --dbpath "$db" -Sp --print-format '%n' "$@") \
+            || die "Could not resolve the dependencies of: $*"
+        mapfile -t wanted <<< "$listing"
+    fi
+    pacman --dbpath "$db" -Sw --noconfirm --nodeps --nodeps "${wanted[@]}" \
+        || die "Could not download and verify signed SteamOS packages: ${wanted[*]}"
+    listing=$(pacman --dbpath "$db" -Sp --nodeps --nodeps --print-format '%f' "${wanted[@]}") \
+        || die "Could not resolve package archives for: ${wanted[*]}"
+    mapfile -t files <<< "$listing"
+    listing=$(pacman-conf CacheDir) || die "Could not read the pacman cache path."
+    mapfile -t caches <<< "$listing"
+    for file in "${files[@]}"; do
+        [[ "$file" == *.pkg.tar.* && "$file" != */* ]] \
+            || die "Unexpected package archive name: $file"
+        found=
+        for cache in "${caches[@]}"; do
+            if [[ -f "${cache%/}/$file" && ! -L "${cache%/}/$file" ]]; then
+                found="${cache%/}/$file"
+                break
+            fi
+        done
+        [[ -n "$found" ]] || die "Verified package archive is missing from the cache: $file"
+        bsdtar -xf "$found" -C "$dir" --exclude .PKGINFO --exclude .BUILDINFO \
+            --exclude .MTREE --exclude .INSTALL --exclude .CHANGELOG \
+            || die "Could not unpack $file into $dir."
+    done
+    rm -rf -- "$db"
+    log "Unpacked private ${wanted[*]} into $dir (not installed into the rootfs)."
+}
+# <<< private_signed_packages
+
 # ================================ prep ====================================
 cmd_prep() {
     require_root
@@ -419,7 +493,8 @@ cmd_prep() {
     log "Installing/reinstalling build deps (explicit installs restore"
     log "headers and .pc files that the SteamOS image strips)..."
     pacman -Sy
-    pacman -S --needed --noconfirm base-devel cmake git pkgconf || true
+    # cmake (~100 MiB) is not installed into the nearly full rootfs; see below.
+    pacman -S --needed --noconfirm base-devel git pkgconf || true
     pacman -S --noconfirm glibc linux-api-headers ncurses libpciaccess libdrm
 
     local f
@@ -428,6 +503,18 @@ cmd_prep() {
         [[ -e "$f" ]] || die "Missing $f after reinstall -- investigate before continuing."
     done
     log "All required headers verified on disk."
+
+    local -a cmake=(cmake)
+    if ! command -v cmake >/dev/null 2>&1; then
+        PRIVATE_TOOLS_DIR=$(mktemp -d "${BC250_PRIVATE_TOOLS_PARENT:-/var/tmp}/bc250-umr-cmake.XXXXXX") \
+            || die "Could not create a private cmake directory."
+        private_signed_packages "$PRIVATE_TOOLS_DIR" --deps cmake
+        [[ -x "$PRIVATE_TOOLS_DIR/usr/bin/cmake" ]] \
+            || die "Private SteamOS packages did not provide cmake."
+        cmake=(env "LD_LIBRARY_PATH=$PRIVATE_TOOLS_DIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+               "$PRIVATE_TOOLS_DIR/usr/bin/cmake")
+        "${cmake[@]}" --version >/dev/null || die "Private cmake does not run."
+    fi
 
     if [[ ! -d "$SRC/.git" ]]; then
         log "Cloning umr..."
@@ -459,7 +546,7 @@ cmd_prep() {
     rm -rf "$BLD"
     env PKG_CONFIG_PATH=/usr/lib/pkgconfig:/usr/share/pkgconfig \
         CFLAGS="-I/usr/include/libdrm ${CFLAGS:-}" \
-        cmake -S "$SRC" -B "$BLD" \
+        "${cmake[@]}" -S "$SRC" -B "$BLD" \
           -DCMAKE_BUILD_TYPE=Release \
           -DCMAKE_INSTALL_PREFIX="$UMR_PREFIX" \
           -DCMAKE_PREFIX_PATH=/usr \
@@ -470,9 +557,9 @@ cmd_prep() {
           -DUMR_NO_GUI=ON -DUMR_NO_LLVM=ON -DUMR_NO_SERVER=ON
 
     log "Building..."
-    cmake --build "$BLD" -j"$(nproc)"
+    "${cmake[@]}" --build "$BLD" -j"$(nproc)"
     log "Installing (binary + ASIC database) to $UMR_PREFIX..."
-    cmake --install "$BLD"
+    "${cmake[@]}" --install "$BLD"
     chown -R root:root "$UMR_PREFIX"
     chmod -R go-w "$UMR_PREFIX"
     install_update_persistence

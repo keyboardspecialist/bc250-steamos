@@ -415,6 +415,10 @@ Open the menu:
 Review the harvest map before you select a route. Use selective routing for a
 scattered harvest pattern. Stress-test the selected route before persistence.
 
+If SteamOS lacks `cmake`, `prep` builds UMR with signature-verified cmake
+packages unpacked into a temporary directory under `/var/tmp`. It does not
+install cmake into the root filesystem.
+
 ### CPU cores
 
 Install the AMDGPU kernel fixes before the CPU unlock test. Then run:

@@ -15,6 +15,10 @@ deps/
 .deps-fetch.*/
 .deps-stage.*/
 .deps-previous.*/
+rust-deps/
+.rust-deps-fetch.*/
+.rust-deps-stage.*/
+.rust-deps-previous.*/
 *.pkg.tar.zst
 
 # Build logs and intermediate/superseded module builds

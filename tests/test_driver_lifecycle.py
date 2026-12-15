@@ -836,6 +836,7 @@ int main(void) {
                 str(AUDIO_PREREQS),
                 str(ROOT / "bc250-audio-fix/fetch-build-deps.sh"),
                 str(ROOT / "bc250-audio-fix/build-env.sh"),
+                str(ROOT / "bc250-audio-fix/rust-env.sh"),
                 str(AUDIO_MKINITCPIO),
                 str(HDMI_AC3),
             ],
@@ -864,16 +865,25 @@ int main(void) {
         for tool in ("make", "gcc", "ld", "patch", "pahole", "bc", "zstd"):
             self.assertIn(tool, environment)
 
-    def test_audio_rust_prerequisites_are_requested_only_for_rust_source_builds(self):
+    def test_audio_rust_toolchain_is_private_and_only_for_rust_source_builds(self):
         builder = (ROOT / "bc250-audio-fix/build.sh").read_text(encoding="utf-8")
         self.assertIn("grep -qx 'CONFIG_RUST=y' \"$OUT/running.config\"", builder)
         self.assertIn('if [ "$RUST_CONFIGURED" = 1 ]; then', builder)
+        self.assertNotIn("ensure-build-prereqs.sh\" --rust", builder)
         self.assertLess(
-            builder.index('"$HERE/ensure-build-prereqs.sh" --rust'),
-            builder.index("make rustavailable"),
+            builder.index('bash "$HERE/fetch-build-deps.sh" --rust'),
+            builder.index('source "$HERE/rust-env.sh"'),
         )
+        self.assertLess(builder.index('source "$HERE/rust-env.sh"'),
+                        builder.index("make rustavailable"))
         self.assertLess(builder.index("make rustavailable"), builder.index("make olddefconfig\n"))
         self.assertIn("CONFIG_DRIFT=$(scripts/diffconfig .config.running .config)", builder)
+
+        # The Rust/LLVM toolchain (~700 MiB) must never be installed into the
+        # SteamOS rootfs, which has only a few hundred MiB free.
+        prerequisites = AUDIO_PREREQS.read_text(encoding="utf-8")
+        for package in ("rust", "rust-src", "rust-bindgen", "clang", "clang-libs", "llvm"):
+            self.assertNotRegex(prerequisites, rf"PACKAGES\+?=\([^)]*\b{package}\b")
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -882,9 +892,6 @@ int main(void) {
             commands = {
                 "id": 'printf "%s\\n" "${TEST_UID:-1000}"',
                 "sudo": 'printf "sudo %s\\n" "$*"',
-                "rustc": 'if [ "$1" = --version ]; then exit "${TEST_RUST_MISSING:-0}"; fi\n'
-                         'printf "%s\\n" "$TEST_SYSROOT"',
-                "bindgen": 'if [ "$1" = --version ]; then exit 0; fi\nexit 1',
                 "steamos-readonly": 'printf "disabled\\n"',
                 "pacman-key": "exit 0",
                 "pacman": 'printf "%s\\n" "$@"\nexit 9',
@@ -893,39 +900,25 @@ int main(void) {
                 executable = bindir / name
                 executable.write_text(f"#!/bin/sh\n{command}\n", encoding="utf-8")
                 executable.chmod(0o755)
-            env = {
-                **os.environ,
-                "PATH": f"{bindir}:{os.environ['PATH']}",
-                "TEST_UID": "1000",
-                "TEST_SYSROOT": str(root),
-                "RUST_LIB_SRC": str(root / "missing-rust-source"),
-            }
+            env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
 
-            ordinary = subprocess.run(
-                ["bash", str(AUDIO_PREREQS)], env=env,
-                capture_output=True, text=True, check=True,
-            )
-            self.assertNotIn("rust-src", ordinary.stdout)
-            self.assertNotIn("--rust", ordinary.stdout)
-
-            for missing_compiler, expected in (("1", "rustc"), ("0", "rust-src")):
-                with self.subTest(missing=expected):
-                    result = subprocess.run(
-                        ["bash", str(AUDIO_PREREQS), "--rust"],
-                        env={**env, "TEST_RUST_MISSING": missing_compiler},
-                        capture_output=True, text=True, check=True,
-                    )
-                    self.assertIn(expected, result.stdout)
-                    self.assertIn("bindgen", result.stdout)
-                    self.assertIn(f"sudo {AUDIO_PREREQS} --rust", result.stdout)
-
-            packages = subprocess.run(
-                ["bash", str(AUDIO_PREREQS), "--rust"], env={**env, "TEST_UID": "0"},
+            rejected = subprocess.run(
+                ["bash", str(AUDIO_PREREQS), "--rust"], env=env,
                 capture_output=True, text=True,
             )
-            self.assertEqual(packages.returncode, 9)
-            self.assertTrue({"rust", "rust-src", "rust-bindgen", "clang", "clang-libs"}
-                            <= set(packages.stdout.splitlines()))
+            self.assertEqual(rejected.returncode, 2)
+
+            # Only the mocks are on PATH, so base tools are "missing".
+            packages = subprocess.run(
+                [shutil.which("bash"), str(AUDIO_PREREQS)],
+                env={**env, "PATH": str(bindir), "TEST_UID": "0"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(packages.returncode, 9, packages.stderr)
+            installed = set(packages.stdout.splitlines())
+            self.assertIn("base-devel", installed)
+            self.assertFalse({"rust", "rust-src", "rust-bindgen", "clang", "clang-libs",
+                              "llvm-libs", "lld"} & installed)
 
     def test_diverged_audio_tree_offers_clean_and_retry(self):
         installer = AUDIO_INSTALLER.read_text(encoding="utf-8")

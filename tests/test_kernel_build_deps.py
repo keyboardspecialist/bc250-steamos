@@ -15,6 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ("pahole", "bc", "libelf", "openssl", "zlib", "glibc",
             "linux-api-headers", "bison", "flex", "cpio", "gettext", "perl", "python")
+RUST_PACKAGES = ("rust", "rust-src", "rust-bindgen", "clang-libs", "llvm-libs", "lld")
 TOOLS = ("make", "gcc", "ld", "ar", "nm", "objcopy", "objdump", "strip",
          "patch", "pkg-config", "zstd", "modinfo")
 
@@ -36,7 +37,7 @@ class KernelBuildDepsTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.driver = self.root / "driver"
         self.driver.mkdir()
-        for name in ("fetch-build-deps.sh", "build-env.sh"):
+        for name in ("fetch-build-deps.sh", "build-env.sh", "rust-env.sh"):
             shutil.copy2(ROOT / "bc250-audio-fix" / name, self.driver / name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
@@ -69,10 +70,38 @@ class KernelBuildDepsTests(unittest.TestCase):
         path.write_text("#!/bin/sh\n" + body)
         path.chmod(0o755)
 
-    def mirror(self, channel, version="1.0", broken_python=False, bad_checksum=False):
+    def rust_payload(self, pkg, work, broken_libclang):
+        if pkg == "rust":
+            # Mimic rustc deriving its sysroot from its own location and
+            # producing a runnable host binary for `-o <path> -`.
+            self.executable(work / "usr/bin/rustc", """
+case "$1" in
+    --version) echo "rustc 1.0 (synthetic)" ;;
+    --print) cd "$(dirname "$0")/.." && pwd ;;
+    *) while [ "$#" -gt 0 ]; do
+           if [ "$1" = -o ]; then printf '#!/bin/sh\\nexit 0\\n' > "$2"; chmod +x "$2"; fi
+           shift
+       done ;;
+esac
+""")
+        elif pkg == "rust-src":
+            lib = work / "usr/lib/rustlib/src/rust/library/core/src/lib.rs"
+            lib.parent.mkdir(parents=True)
+            lib.write_text("// synthetic core")
+        elif pkg == "rust-bindgen":
+            self.executable(work / "usr/bin/bindgen",
+                            '[ "$1" = --version ] && exit 0\n'
+                            '[ -f "$LIBCLANG_PATH/libclang.so" ] || { echo "libclang missing" >&2; exit 1; }\n')
+        elif pkg == "clang-libs" and not broken_libclang:
+            (work / "usr/lib").mkdir(parents=True)
+            (work / "usr/lib/libclang.so").write_text("synthetic libclang")
+
+    def mirror(self, channel, version="1.0", broken_python=False, bad_checksum=False,
+               rust=False, broken_libclang=False):
         dbs = {f"extra-{channel}": {}, f"core-{channel}": {}}
-        for pkg in PACKAGES:
-            repo = f"{'extra' if pkg == 'pahole' else 'core'}-{channel}"
+        for pkg in PACKAGES + (RUST_PACKAGES if rust else ()):
+            extra = pkg == "pahole" or pkg in RUST_PACKAGES
+            repo = f"{'extra' if extra else 'core'}-{channel}"
             entry = f"{pkg}-{version}-1"
             filename = f"{entry}-x86_64.pkg.tar.zst"
             work = self.root / f"payload-{channel}-{pkg}"
@@ -87,6 +116,8 @@ class KernelBuildDepsTests(unittest.TestCase):
                     body += 'if [ "$1" != --version ]; then echo "GLIBC_2.44 not found" >&2; exit 1; fi\n'
                 body += "exit 0\n"
                 self.executable(work / "usr/bin" / command, body)
+            if pkg in RUST_PACKAGES:
+                self.rust_payload(pkg, work, broken_libclang)
             if pkg == "perl":
                 library = work / "usr/lib/perl5/5.44/core_perl/CORE/libperl.so"
                 library.parent.mkdir(parents=True)
@@ -111,8 +142,8 @@ class KernelBuildDepsTests(unittest.TestCase):
             db = self.root / "mirror" / repo / "os/x86_64" / (repo + ".db")
             subprocess.run(["tar", "-cf", str(db), "-C", str(dbroot), *entries], check=True)
 
-    def run_fetch(self, **changes):
-        return subprocess.run(["bash", str(self.driver / "fetch-build-deps.sh")],
+    def run_fetch(self, *args, **changes):
+        return subprocess.run(["bash", str(self.driver / "fetch-build-deps.sh"), *args],
                               env={**self.env, **changes}, capture_output=True, text=True)
 
     def assert_ok(self, result):
@@ -250,6 +281,50 @@ class KernelBuildDepsTests(unittest.TestCase):
         line = next(line for line in probes.splitlines() if "|-MConfig -MFile::Spec -e 1|" in line)
         self.assertIn("/usr/lib/perl5/5.44/core_perl/CORE:", line)
         self.assertIn("/usr/share/perl5/core_perl:", line)
+
+
+    def test_rust_toolchain_is_extracted_privately_beside_the_script(self):
+        self.mirror("3.9", rust=True)
+        result = self.run_fetch("--rust", RUSTC="/usr/bin/rustc")
+        self.assert_ok(result)
+        rust = self.driver / "rust-deps"
+        self.assertTrue((rust / "usr/bin/rustc").exists())
+        self.assertTrue((rust / "usr/lib/libclang.so").exists())
+        self.assertTrue((rust / "usr/lib/rustlib/src/rust/library/core/src/lib.rs").exists())
+        manifest = (rust / ".bc250-build-deps").read_text().splitlines()
+        self.assertEqual(manifest[0], "bc250-rust-deps-v1")
+        self.assertEqual([line.split()[1].split("-1.0")[0] for line in manifest[3:]],
+                         list(RUST_PACKAGES))
+        self.assertFalse((self.driver / "deps").exists())
+        self.assertFalse(any("/core-3.9/rust" in url for url in self.requests))
+
+    def test_rust_toolchain_without_libclang_is_never_published(self):
+        self.mirror("3.9", rust=True, broken_libclang=True)
+        result = self.run_fetch("--rust")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("bindgen cannot load libclang", result.stderr)
+        self.assertFalse((self.driver / "rust-deps").exists())
+        self.assertFalse(list(self.driver.glob(".rust-deps-*")))
+
+    def test_rust_toolchain_refresh_discards_superseded_tree(self):
+        self.mirror("3.9", rust=True)
+        self.assert_ok(self.run_fetch("--rust"))
+        (self.driver / "rust-deps/stale").touch()
+        self.mirror("3.9", "2.0", rust=True)
+        self.requests.clear()
+        self.assert_ok(self.run_fetch("--rust"))
+        self.assertFalse((self.driver / "rust-deps/stale").exists())
+        self.assertFalse(list(self.driver.glob(".rust-deps-*")))
+        self.requests.clear()
+        result = self.run_fetch("--rust")
+        self.assert_ok(result)
+        self.assertIn("already match", result.stdout)
+        self.assertTrue(all(url.endswith(".db") for url in self.requests))
+
+    def test_unknown_profile_is_rejected(self):
+        self.assertEqual(self.run_fetch("--llvm").returncode, 2)
+        self.assertEqual(self.run_fetch("--rust", "extra").returncode, 2)
+        self.assertEqual(self.requests, [])
 
 
 if __name__ == "__main__":

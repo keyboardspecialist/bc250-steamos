@@ -14,7 +14,8 @@ The setup performs these tasks:
 
 1. Downloads headers for the active kernel.
 2. Prepares matching Valve kernel source when the kernel requires source preparation.
-3. Builds and validates each kernel module.
+3. Builds and validates each kernel module. The build strips debug info, which
+   cuts the modules from about 31 MiB to about 2 MiB in the root filesystem.
 4. Installs firmware and device rules in persistent storage.
 5. Enables module recovery after a SteamOS update.
 

@@ -7,10 +7,10 @@
 #                                   objects, .config, Module.symvers,
 #                                   localversion*, the applied patch) and
 #                                   drop build logs. Cached downloads
-#                                   (*.pkg.tar.zst, deps/) survive, so the
+#                                   (*.pkg.tar.zst, deps/, rust-deps/) survive, so the
 #                                   next patch-driver.sh refetches nothing big.
 #   ./clean.sh --all [kernel-tree]  Also delete the tree + parked .git,
-#                                   deps/, downloaded packages, and
+#                                   deps/, rust-deps/, downloaded packages, and
 #                                   superseded amdgpu-*.ko builds — every
 #                                   category .gitignore marks reproducible.
 #                                   The next patch-driver.sh refetches (multi-GB).
@@ -84,7 +84,7 @@ done
 if [ "$ALL" = 1 ]; then
     step "cached downloads and extracted deps (--all)"
     FOUND=0
-    for f in "$HERE"/deps "$HERE"/*.pkg.tar.zst "$HERE"/*.src.tar.gz; do
+    for f in "$HERE"/deps "$HERE"/rust-deps "$HERE"/*.pkg.tar.zst "$HERE"/*.src.tar.gz; do
         [ -e "$f" ] || continue
         run rm -rf "$f"; FOUND=1
     done

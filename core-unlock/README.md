@@ -82,6 +82,12 @@ PARTUUID. Rollback and removal delete only an entry whose exact label, loader,
 partition number, and PARTUUID match; uncertainty retains the loader and
 ownership/recovery state for manual review.
 
+When SteamOS lacks `clang` or `lld-link`, the build does not install them into
+the nearly full root filesystem. It instead downloads signature-verified
+`clang`, `clang-libs`, `lld`, and `llvm-libs` packages from the active SteamOS
+channel, unpacks them (about 425 MiB) into a root-only temporary directory under
+`/var/tmp` on the home partition, and deletes it after the build.
+
 EFI mode runs before Linux. Its first pass after cold power writes the mask and
 requests a warm reset; its second pass sees the completed mask and lets firmware
 continue to SteamOS. This eliminates the extra Linux boot used to apply the

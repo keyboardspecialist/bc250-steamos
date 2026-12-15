@@ -3393,21 +3393,120 @@ core_unlock_secure_boot_disabled() {
     esac
 }
 
+# >>> private_signed_packages (keep byte-identical across toolkit scripts)
+# Unpack signed SteamOS packages into a private prefix instead of installing
+# them: the SteamOS rootfs has only a few hundred MiB free, and an image update
+# replaces it anyway. pacman downloads and signature-checks the archives into
+# its cache, which SteamOS keeps on /home. A throwaway --dbpath holds fresh sync
+# databases, so the read-only rootfs and the system package database stay
+# untouched. The caller creates <dir> (root-owned, off the rootfs) and removes
+# it afterwards; the packages land in <dir>/usr.
+# Usage: private_signed_packages <dir> [--deps] <package>...
+#   --deps also unpacks the runtime dependencies this system lacks.
+private_signed_packages() {
+    local dir=$1 resolve=0 db listing file found cache free_kib
+    local -a wanted=() files=() caches=()
+    shift
+    if [[ "${1:-}" == --deps ]]; then
+        resolve=1
+        shift
+    fi
+    [[ $# -gt 0 ]] || die "No private SteamOS packages were requested."
+    [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] \
+        || die "Private package directory is missing or unsafe: $dir"
+    [[ "$(stat -c %d -- "$dir")" != "$(stat -c %d /)" ]] \
+        || die "Refusing to unpack $* onto the nearly full root filesystem: $dir"
+    free_kib=$(df -Pk -- "$dir" | awk 'NR == 2 { print $4 }')
+    [[ "$free_kib" =~ ^[0-9]+$ && $free_kib -ge 1048576 ]] \
+        || die "Private build tools need 1 GiB free in $dir."
+    db="$dir/.pacman-db"
+    listing=$(pacman-conf DBPath) && [[ -d "${listing%/}/local" ]] \
+        || die "Could not locate the system pacman database."
+    mkdir -m 0700 -- "$db" && ln -s -- "${listing%/}/local" "$db/local" \
+        || die "Could not prepare a private pacman database in $dir."
+    { pacman-key --init && pacman-key --populate; } >/dev/null \
+        || die "Could not prepare the SteamOS package signing keys."
+    log "Refreshing SteamOS package databases for private $*..."
+    pacman --dbpath "$db" -Sy --noconfirm >/dev/null \
+        || die "Could not refresh the SteamOS package databases."
+    wanted=("$@")
+    if [[ $resolve -eq 1 ]]; then
+        listing=$(pacman --dbpath "$db" -Sp --print-format '%n' "$@") \
+            || die "Could not resolve the dependencies of: $*"
+        mapfile -t wanted <<< "$listing"
+    fi
+    pacman --dbpath "$db" -Sw --noconfirm --nodeps --nodeps "${wanted[@]}" \
+        || die "Could not download and verify signed SteamOS packages: ${wanted[*]}"
+    listing=$(pacman --dbpath "$db" -Sp --nodeps --nodeps --print-format '%f' "${wanted[@]}") \
+        || die "Could not resolve package archives for: ${wanted[*]}"
+    mapfile -t files <<< "$listing"
+    listing=$(pacman-conf CacheDir) || die "Could not read the pacman cache path."
+    mapfile -t caches <<< "$listing"
+    for file in "${files[@]}"; do
+        [[ "$file" == *.pkg.tar.* && "$file" != */* ]] \
+            || die "Unexpected package archive name: $file"
+        found=
+        for cache in "${caches[@]}"; do
+            if [[ -f "${cache%/}/$file" && ! -L "${cache%/}/$file" ]]; then
+                found="${cache%/}/$file"
+                break
+            fi
+        done
+        [[ -n "$found" ]] || die "Verified package archive is missing from the cache: $file"
+        bsdtar -xf "$found" -C "$dir" --exclude .PKGINFO --exclude .BUILDINFO \
+            --exclude .MTREE --exclude .INSTALL --exclude .CHANGELOG \
+            || die "Could not unpack $file into $dir."
+    done
+    rm -rf -- "$db"
+    log "Unpacked private ${wanted[*]} into $dir (not installed into the rootfs)."
+}
+# <<< private_signed_packages
+
+# The EFI helper is built with clang/lld. That toolchain is ~400 MiB on top of
+# the image, which does not fit the SteamOS rootfs, so a missing one is unpacked
+# for this build only into a root-only directory under /var/tmp (on /home).
+CORE_UNLOCK_LLVM_PATH=
+CORE_UNLOCK_LLVM_LIBS=
+CORE_UNLOCK_LLVM_DIR_PARENT="${BC250_PRIVATE_TOOLS_PARENT:-/var/tmp}"
+
 ensure_core_unlock_efi_tools() {
-    local packages=()
-    command -v clang >/dev/null 2>&1 || packages+=(clang)
-    command -v lld-link >/dev/null 2>&1 || packages+=(lld)
+    local packages=() llvm_dir
     command -v git >/dev/null 2>&1 || packages+=(git)
     command -v file >/dev/null 2>&1 || packages+=(file)
     command -v efibootmgr >/dev/null 2>&1 || packages+=(efibootmgr)
     command -v mokutil >/dev/null 2>&1 || packages+=(mokutil)
     command -v findmnt >/dev/null 2>&1 || packages+=(util-linux)
     command -v lsblk >/dev/null 2>&1 || packages+=(util-linux)
-    [[ ${#packages[@]} -gt 0 ]] || return 0
-    unlock_rootfs
-    prepare_pacman_keyring
-    pacman -Sy --noconfirm --needed "${packages[@]}" \
-        || die "EFI core-unlock build tools unavailable and pacman install failed."
+    if [[ ${#packages[@]} -gt 0 ]]; then
+        unlock_rootfs
+        prepare_pacman_keyring
+        pacman -Sy --noconfirm --needed "${packages[@]}" \
+            || die "EFI core-unlock helper tools unavailable and pacman install failed."
+    fi
+    CORE_UNLOCK_LLVM_PATH=
+    CORE_UNLOCK_LLVM_LIBS=
+    if command -v clang >/dev/null 2>&1 && command -v lld-link >/dev/null 2>&1; then
+        return 0
+    fi
+    llvm_dir=$(mktemp -d "$CORE_UNLOCK_LLVM_DIR_PARENT/bc250-core-unlock-llvm.XXXXXX") \
+        || die "Could not create a private LLVM directory in $CORE_UNLOCK_LLVM_DIR_PARENT."
+    TEMP_DIRS+=("$llvm_dir")
+    # Versions come from one database refresh, so clang matches its libraries.
+    private_signed_packages "$llvm_dir" clang clang-libs lld llvm-libs
+    [[ -x "$llvm_dir/usr/bin/clang" && -x "$llvm_dir/usr/bin/lld-link" ]] \
+        || die "Private LLVM packages did not provide clang and lld-link."
+    CORE_UNLOCK_LLVM_PATH="$llvm_dir/usr/bin"
+    CORE_UNLOCK_LLVM_LIBS="$llvm_dir/usr/lib"
+}
+
+core_unlock_clang() {
+    if [[ -n "$CORE_UNLOCK_LLVM_PATH" ]]; then
+        PATH="$CORE_UNLOCK_LLVM_PATH:$PATH" \
+            LD_LIBRARY_PATH="$CORE_UNLOCK_LLVM_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            "$CORE_UNLOCK_LLVM_PATH/clang" "$@"
+    else
+        clang "$@"
+    fi
 }
 
 discover_core_unlock_esp() {
@@ -3632,7 +3731,7 @@ build_core_unlock_efi() {
     [[ "$head" == "$CORE_UNLOCK_EFI_PIN" ]] \
         || die "Fetched EFI header commit mismatch: $head"
 
-    clang -I "$work" -DEFI_PLATFORM=1 -target x86_64-unknown-windows \
+    core_unlock_clang -I "$work" -DEFI_PLATFORM=1 -target x86_64-unknown-windows \
         -ffreestanding -mno-red-zone -nostdlib -fuse-ld=lld \
         -Wl,-entry:efi_main -Wl,-subsystem:efi_application \
         -o "$work/bc250-core-unlock.efi" "$CORE_UNLOCK_EFI_SOURCE" \

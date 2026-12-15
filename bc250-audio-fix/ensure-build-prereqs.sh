@@ -1,15 +1,12 @@
 #!/bin/bash
 # Restore the host toolchain that SteamOS updates may remove. Kernel-specific
-# libraries and headers remain isolated under deps/ by fetch-sources.sh.
+# libraries and headers remain isolated under deps/ by fetch-sources.sh, and the
+# kernel Rust toolchain under rust-deps/ by `fetch-build-deps.sh --rust`: the
+# SteamOS rootfs has only a few hundred MiB free, so only the small base
+# toolchain is ever installed there.
 set -euo pipefail
 
-RUST_REQUIRED=0
-case "${1:-}" in
-    --rust) RUST_REQUIRED=1; shift ;;
-    "") ;;
-    *) echo "Usage: $0 [--rust]" >&2; exit 2 ;;
-esac
-[ "$#" = 0 ] || { echo "Usage: $0 [--rust]" >&2; exit 2; }
+[ "$#" = 0 ] || { echo "Usage: $0" >&2; exit 2; }
 
 REQUIRED_TOOLS=(
     curl git make gcc ld ar nm objcopy objdump strip patch tar zstd zcat flock
@@ -24,28 +21,15 @@ PACKAGES=(
     base-devel make gcc binutils patch pkgconf git curl tar zstd gzip util-linux
     kmod
 )
-if [ "$RUST_REQUIRED" = 1 ]; then
-    PACKAGES+=(rust rust-src rust-bindgen clang clang-libs)
-fi
 
 missing_prerequisites() {
-    local tool file sysroot missing=()
+    local tool file missing=()
     for tool in "${REQUIRED_TOOLS[@]}"; do
         command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
     done
     for file in "${REQUIRED_FILES[@]}"; do
         [ -r "$file" ] || missing+=("$file")
     done
-    if [ "$RUST_REQUIRED" = 1 ]; then
-        if ! rustc --version >/dev/null 2>&1; then
-            missing+=(rustc)
-        elif ! sysroot=$(rustc --print sysroot 2>/dev/null) || [ -z "$sysroot" ] \
-            || [ ! -r "${RUST_LIB_SRC:-$sysroot/lib/rustlib/src/rust/library}/core/src/lib.rs" ]; then
-            missing+=(rust-src)
-        fi
-        # --version alone does not check that bindgen can load libclang.
-        bindgen /dev/null -- -x c >/dev/null 2>&1 || missing+=(bindgen)
-    fi
     [ "${#missing[@]}" = 0 ] || printf '%s\n' "${missing[@]}"
 }
 
@@ -57,9 +41,6 @@ if [ "$(id -u)" != 0 ]; then
         || { echo "FATAL: missing build prerequisites (${MISSING[*]}) and sudo is unavailable" >&2; exit 1; }
     echo "Missing build prerequisites: ${MISSING[*]}"
     echo "Restoring the SteamOS build toolchain (sudo required)..."
-    if [ "$RUST_REQUIRED" = 1 ]; then
-        exec sudo "$0" --rust
-    fi
     exec sudo "$0"
 fi
 

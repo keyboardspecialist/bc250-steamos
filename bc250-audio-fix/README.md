@@ -29,10 +29,15 @@ symbol inventory. That fallback can take hours and requires about 40 GiB of free
 temporary space.
 
 When a source build needs to recreate a Rust-enabled kernel configuration
-(including the automatic headerless fallback), it restores `rust`, `rust-src`
-and `rust-bindgen` from the installed SteamOS repositories before running
-Kconfig. The kernel's `rustavailable` check and exact configuration comparison
-must pass; mismatched compiler or bindgen versions remain a build error.
+(including the automatic headerless fallback), `fetch-build-deps.sh --rust`
+extracts `rust`, `rust-src`, `rust-bindgen`, `clang-libs`, `llvm-libs` and
+`lld` from the installed SteamOS channel into a private `rust-deps/` tree before
+running Kconfig. That toolchain is about 700 MiB, so it lives beside this script
+on `/home`; it is never installed with pacman, because the SteamOS rootfs has only
+a few hundred MiB free. `rust-env.sh` puts it on `PATH` and checks that rustc
+uses its private sysroot, that bindgen can load libclang, and that host programs
+link. The kernel's `rustavailable` check and exact configuration comparison must
+pass; mismatched compiler or bindgen versions remain a build error.
 
 ### Build dependencies after a SteamOS update
 
@@ -53,7 +58,11 @@ To repair only dependencies without cleaning or downloading the kernel again:
 
 ```bash
 ./fetch-build-deps.sh
+./fetch-build-deps.sh --rust   # only needed for Rust-enabled source builds
 ```
+
+A superseded `rust-deps/` tree is deleted after a successful refresh instead of
+being kept as a backup, since it is large and its verified archives remain cached.
 
 Cross-host fetching can explicitly select a matching pair, for example
 `DEP_REPOS='extra-3.9 core-3.9' ./fetch-build-deps.sh`. Mixed channels are refused.
@@ -225,6 +234,7 @@ with policy `2`; the two options are never emitted together.
 | `./patch-driver.sh uninstall` | Noninteractively restore stock modules for all installed kernels |
 | `./fetch-sources.sh` | Fetch the matching kernel source, symbols, and dependencies |
 | `./fetch-build-deps.sh` | Verify or rebuild private dependencies for the installed SteamOS channel |
+| `./fetch-build-deps.sh --rust` | Verify or rebuild the private kernel Rust toolchain in `rust-deps/` |
 | `./ensure-build-prereqs.sh` | Restore a missing SteamOS host build toolchain |
 | `./prepare-kernel.sh` | Prepare an exact Kbuild tree for external modules |
 | `./build.sh` | Build and validate `amdgpu.ko.zst` |
@@ -307,7 +317,8 @@ The complete fallback remains mandatory for the AMDGPU override. AIC8800 may ins
 | `patch-driver.sh` | Complete build and installation workflow |
 | `fetch-sources.sh` | Source, symbol, and dependency acquisition |
 | `fetch-build-deps.sh` | Channel-matched, checksum-verified, staged build dependency acquisition |
-| `ensure-build-prereqs.sh` | Conditional SteamOS host-toolchain installation |
+| `rust-env.sh` | Private Rust toolchain environment and runtime checks |
+| `ensure-build-prereqs.sh` | Conditional base SteamOS host-toolchain installation (never Rust/LLVM) |
 | `prepare-kernel.sh` | Shared exact Kbuild preparation for Wi-Fi and GPU modules |
 | `build.sh` | Patch application, module build, packaging, and validation |
 | `bc250-libbpf-c23-const.patch` | Older-kernel GCC 15/C23 backport; skipped when already upstream |

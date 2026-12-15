@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FETCHER = ROOT / "fetch-steamos-package.sh"
 SOURCE_FETCHER = ROOT / "bc250-audio-fix/fetch-sources.sh"
 WIFI_MAKEFILE = ROOT / "aic8800/src/USB/driver_fw/drivers/aic8800/Makefile"
+WIFI_MODULES = ("aic_load_fw", "aic8800_fdrv", "aic_zlp_quirk")
 RELEASE = "6.16.12-valve24.5-1-neptune-616-gb2f7cfe85e45"
 PACKAGE = "linux-neptune-616-headers-6.16.12.valve24.5-1-x86_64.pkg.tar.zst"
 
@@ -228,9 +229,21 @@ class HeaderFetchTests(unittest.TestCase):
             RELEASE + "\n", encoding="ascii"
         )
         record = self.root / f"modpost-warn-{len(list(self.root.iterdir()))}"
+        # Stand-in for Kbuild: emit each module as an ELF object with debug info.
+        module_object = self.root / "module-with-debug.o"
+        if not module_object.exists():
+            subprocess.run(
+                ["gcc", "-g", "-c", "-x", "c", "-", "-o", str(module_object)],
+                input="int aic8800_test_symbol(void) { return 0; }\n",
+                text=True, check=True,
+            )
+        emit = "".join(
+            f"\t@mkdir -p $(M)/{name} && cp '{module_object}' $(M)/{name}/{name}.ko\n"
+            for name in WIFI_MODULES
+        )
         (kernel / "Makefile").write_text(
             "modules:\n"
-            f"\t@printf '%s' \"$(KBUILD_MODPOST_WARN)\" > '{record}'\n",
+            f"\t@printf '%s' \"$(KBUILD_MODPOST_WARN)\" > '{record}'\n" + emit,
             encoding="ascii",
         )
         if with_symvers:
@@ -276,6 +289,20 @@ class HeaderFetchTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(record.read_text(encoding="ascii"), "")
+
+    def test_wifi_build_strips_debug_info_before_install(self):
+        # Unstripped, the modules take ~32 MiB of the nearly full SteamOS rootfs.
+        result, _ = self.run_wifi_module_build("CONFIG_MODVERSIONS=y", with_symvers=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        driver = sorted(self.root.glob("driver-modules-*"))[-1]
+        for name in WIFI_MODULES:
+            sections = subprocess.run(
+                ["readelf", "-SW", str(driver / name / f"{name}.ko")],
+                capture_output=True, text=True, check=True,
+            ).stdout
+            self.assertNotIn(".debug_", sections, name)
+            self.assertIn(".text", sections, name)
+        self.assertIn("strip --strip-debug", WIFI_MAKEFILE.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

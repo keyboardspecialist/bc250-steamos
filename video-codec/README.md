@@ -58,6 +58,12 @@ in persistent storage. The optional build installs signed `lib32-libva`,
 `lib32-libdrm`, `lib32-vulkan-icd-loader`, `lib32-vulkan-radeon`,
 `lib32-glibc`, and `lib32-gcc-libs` packages.
 
+The build-only `cmake` and `vulkan-headers` packages (about 160 MiB with
+cmake's libraries) are never installed into the root filesystem. When SteamOS
+lacks them, the installer downloads the signature-verified packages from the
+active SteamOS channel, unpacks them into a root-only temporary directory under
+`/var/tmp` on the home partition, and deletes it after the build.
+
 Runtime files are physically stored in
 `/var/lib/bc250-control/video-codec/runtime`, which the toolkit's storage
 setup can offload to SteamOS's large persistent `/home` partition. The

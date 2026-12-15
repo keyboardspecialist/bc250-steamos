@@ -3,20 +3,48 @@
 # packages into a versioned SteamOS image or overlay a previously extracted set.
 set -euo pipefail
 
+#   ./fetch-build-deps.sh          C/Kbuild host tools into deps/
+#   ./fetch-build-deps.sh --rust   Kernel Rust toolchain into rust-deps/
+#
+# Both trees live beside this script on the large /home partition. Nothing is
+# installed into the SteamOS rootfs, whose few hundred free MiB cannot hold
+# the ~700 MiB Rust/LLVM toolchain.
+PROFILE=c
 case "${1:-}" in
     -h|--help)
-        echo "Usage: $0 (no arguments; optional MIRROR and DEP_REPOS environment overrides)"
+        echo "Usage: $0 [--rust] (optional MIRROR and DEP_REPOS environment overrides)"
         exit 0
         ;;
+    --rust) PROFILE=rust ;;
     '') ;;
-    *) echo "Usage: $0 (no arguments)" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--rust]" >&2; exit 2 ;;
 esac
+[ "$#" -le 1 ] || { echo "Usage: $0 [--rust]" >&2; exit 2; }
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 MIRROR=${MIRROR:-https://steamdeck-packages.steamos.cloud/archlinux-mirror}
-DEPS=$HERE/deps
-DEP_PKGS=(pahole bc libelf openssl zlib glibc linux-api-headers bison flex cpio gettext perl python)
+if [ "$PROFILE" = rust ]; then
+    # rustc and bindgen must be the exact channel builds recorded in the
+    # running kernel's CONFIG_RUSTC_VERSION_TEXT/CONFIG_BINDGEN_VERSION_TEXT.
+    # clang-libs carries libclang and its builtin headers; llvm-libs is the
+    # libLLVM both link against; lld is rustc's default host linker. The clang
+    # driver, compiler-rt and cargo's libraries are not needed for Kbuild.
+    DEPS=$HERE/rust-deps
+    DEP_PKGS=(rust rust-src rust-bindgen clang-libs llvm-libs lld)
+    MANIFEST_TAG=bc250-rust-deps-v1
+    ENV_SCRIPT=$HERE/rust-env.sh
+    ENV_VAR=BC250_RUST_DEPS
+    PREFIX=.rust-deps
+else
+    DEPS=$HERE/deps
+    DEP_PKGS=(pahole bc libelf openssl zlib glibc linux-api-headers bison flex cpio gettext perl python)
+    MANIFEST_TAG=bc250-build-deps-v1
+    ENV_SCRIPT=$HERE/build-env.sh
+    ENV_VAR=BC250_BUILD_DEPS
+    PREFIX=.deps
+fi
 die() { echo "FATAL: $*" >&2; exit 1; }
+check_env() { (export "$ENV_VAR=$1"; source "$ENV_SCRIPT"); }
 
 if [ -n "${DEP_REPOS:-}" ]; then
     read -r -a REPOS <<< "$DEP_REPOS"
@@ -48,7 +76,7 @@ if [ -e "$DEPS" ]; then
     [ -d "$DEPS" ] && [ "$(stat -c '%u' "$DEPS")" = "$(id -u)" ] \
         || die "Build dependencies must be a directory owned by the build user: $DEPS"
 fi
-TMPD=$(mktemp -d "$HERE/.deps-fetch.XXXXXX")
+TMPD=$(mktemp -d "$HERE/$PREFIX-fetch.XXXXXX")
 STAGE= PREVIOUS=
 cleanup() {
     local rc=$?
@@ -67,7 +95,7 @@ for repo in "${REPOS[@]}"; do
     tar -tf "$TMPD/$repo.db" > "$TMPD/$repo.entries" || die "Invalid package database for $repo"
 done
 field() { awk -v key="%$1%" '$0 == key { getline; print }' "$TMPD/desc"; }
-printf 'bc250-build-deps-v1\n%s\n%s\n' "${REPOS[*]}" "$(getconf GNU_LIBC_VERSION)" > "$TMPD/manifest"
+printf '%s\n%s\n%s\n' "$MANIFEST_TAG" "${REPOS[*]}" "$(getconf GNU_LIBC_VERSION)" > "$TMPD/manifest"
 for pkg in "${DEP_PKGS[@]}"; do
     ENTRY= REPO=
     for repo in "${REPOS[@]}"; do
@@ -89,12 +117,12 @@ done
 
 if [ -f "$DEPS/.bc250-build-deps" ] && [ ! -L "$DEPS/.bc250-build-deps" ] \
     && cmp -s "$TMPD/manifest" "$DEPS/.bc250-build-deps" \
-    && (BC250_BUILD_DEPS="$DEPS" source "$HERE/build-env.sh"); then
+    && check_env "$DEPS"; then
     echo "Build dependencies already match $CHANNEL and pass runtime checks"
     exit 0
 fi
 
-STAGE=$(mktemp -d "$HERE/.deps-stage.XXXXXX")
+STAGE=$(mktemp -d "$HERE/$PREFIX-stage.XXXXXX")
 while read -r repo file sha; do
     ARCHIVE=$HERE/$file
     if [ -L "$ARCHIVE" ]; then die "Refusing symlinked package cache: $ARCHIVE"; fi
@@ -110,15 +138,22 @@ while read -r repo file sha; do
     tar --zstd -xf "$ARCHIVE" -C "$STAGE" "$SUBTREE"
     echo "Extracted $file from $repo"
 done < <(tail -n +4 "$TMPD/manifest")
-(BC250_BUILD_DEPS="$STAGE" source "$HERE/build-env.sh") \
+check_env "$STAGE" \
     || die "Downloaded dependencies do not run on this host; the previous cache was preserved"
 cp "$TMPD/manifest" "$STAGE/.bc250-build-deps"
 if [ -d "$DEPS" ]; then
-    PREVIOUS=$(mktemp -d "$HERE/.deps-previous.XXXXXX")
+    PREVIOUS=$(mktemp -d "$HERE/$PREFIX-previous.XXXXXX")
     rmdir "$PREVIOUS"
     mv -- "$DEPS" "$PREVIOUS"
 fi
 mv -- "$STAGE" "$DEPS"
 STAGE=
 echo "Build dependencies installed for $CHANNEL"
-if [ -n "$PREVIOUS" ]; then echo "Previous dependency cache retained at $PREVIOUS"; fi
+if [ -n "$PREVIOUS" ] && [ "$PROFILE" = rust ]; then
+    # The verified archives remain cached here, so a superseded ~700 MiB
+    # toolchain tree is not worth keeping.
+    rm -rf -- "$PREVIOUS"
+    PREVIOUS=
+elif [ -n "$PREVIOUS" ]; then
+    echo "Previous dependency cache retained at $PREVIOUS"
+fi

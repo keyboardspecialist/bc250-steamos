@@ -52,6 +52,7 @@ ENV_MARKER="# BC-250 toolkit managed VA-API video codec"
 PROFILE_MARKER="# BC-250 toolkit managed VA-API video codec shell environment"
 KEEP_MARKER="# BC-250 toolkit managed VA-API video codec update persistence"
 STAGE=""
+PRIVATE_TOOLS_DIR=""
 
 log() { echo "[bc250-video-codec] $*"; }
 die() { log "$*" >&2; exit 1; }
@@ -59,6 +60,9 @@ die() { log "$*" >&2; exit 1; }
 cleanup() {
     if [[ -n "$STAGE" && -d "$STAGE" && ! -L "$STAGE" ]]; then
         rm -rf -- "$STAGE"
+    fi
+    if [[ -n "$PRIVATE_TOOLS_DIR" && -d "$PRIVATE_TOOLS_DIR" && ! -L "$PRIVATE_TOOLS_DIR" ]]; then
+        rm -rf -- "$PRIVATE_TOOLS_DIR"
     fi
 }
 trap cleanup EXIT
@@ -629,6 +633,123 @@ with tarfile.open(archive, "r:gz") as bundle:
 PY
 }
 
+# >>> private_signed_packages (keep byte-identical across toolkit scripts)
+# Unpack signed SteamOS packages into a private prefix instead of installing
+# them: the SteamOS rootfs has only a few hundred MiB free, and an image update
+# replaces it anyway. pacman downloads and signature-checks the archives into
+# its cache, which SteamOS keeps on /home. A throwaway --dbpath holds fresh sync
+# databases, so the read-only rootfs and the system package database stay
+# untouched. The caller creates <dir> (root-owned, off the rootfs) and removes
+# it afterwards; the packages land in <dir>/usr.
+# Usage: private_signed_packages <dir> [--deps] <package>...
+#   --deps also unpacks the runtime dependencies this system lacks.
+private_signed_packages() {
+    local dir=$1 resolve=0 db listing file found cache free_kib
+    local -a wanted=() files=() caches=()
+    shift
+    if [[ "${1:-}" == --deps ]]; then
+        resolve=1
+        shift
+    fi
+    [[ $# -gt 0 ]] || die "No private SteamOS packages were requested."
+    [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] \
+        || die "Private package directory is missing or unsafe: $dir"
+    [[ "$(stat -c %d -- "$dir")" != "$(stat -c %d /)" ]] \
+        || die "Refusing to unpack $* onto the nearly full root filesystem: $dir"
+    free_kib=$(df -Pk -- "$dir" | awk 'NR == 2 { print $4 }')
+    [[ "$free_kib" =~ ^[0-9]+$ && $free_kib -ge 1048576 ]] \
+        || die "Private build tools need 1 GiB free in $dir."
+    db="$dir/.pacman-db"
+    listing=$(pacman-conf DBPath) && [[ -d "${listing%/}/local" ]] \
+        || die "Could not locate the system pacman database."
+    mkdir -m 0700 -- "$db" && ln -s -- "${listing%/}/local" "$db/local" \
+        || die "Could not prepare a private pacman database in $dir."
+    { pacman-key --init && pacman-key --populate; } >/dev/null \
+        || die "Could not prepare the SteamOS package signing keys."
+    log "Refreshing SteamOS package databases for private $*..."
+    pacman --dbpath "$db" -Sy --noconfirm >/dev/null \
+        || die "Could not refresh the SteamOS package databases."
+    wanted=("$@")
+    if [[ $resolve -eq 1 ]]; then
+        listing=$(pacman --dbpath "$db" -Sp --print-format '%n' "$@") \
+            || die "Could not resolve the dependencies of: $*"
+        mapfile -t wanted <<< "$listing"
+    fi
+    pacman --dbpath "$db" -Sw --noconfirm --nodeps --nodeps "${wanted[@]}" \
+        || die "Could not download and verify signed SteamOS packages: ${wanted[*]}"
+    listing=$(pacman --dbpath "$db" -Sp --nodeps --nodeps --print-format '%f' "${wanted[@]}") \
+        || die "Could not resolve package archives for: ${wanted[*]}"
+    mapfile -t files <<< "$listing"
+    listing=$(pacman-conf CacheDir) || die "Could not read the pacman cache path."
+    mapfile -t caches <<< "$listing"
+    for file in "${files[@]}"; do
+        [[ "$file" == *.pkg.tar.* && "$file" != */* ]] \
+            || die "Unexpected package archive name: $file"
+        found=
+        for cache in "${caches[@]}"; do
+            if [[ -f "${cache%/}/$file" && ! -L "${cache%/}/$file" ]]; then
+                found="${cache%/}/$file"
+                break
+            fi
+        done
+        [[ -n "$found" ]] || die "Verified package archive is missing from the cache: $file"
+        bsdtar -xf "$found" -C "$dir" --exclude .PKGINFO --exclude .BUILDINFO \
+            --exclude .MTREE --exclude .INSTALL --exclude .CHANGELOG \
+            || die "Could not unpack $file into $dir."
+    done
+    rm -rf -- "$db"
+    log "Unpacked private ${wanted[*]} into $dir (not installed into the rootfs)."
+}
+# <<< private_signed_packages
+
+vulkan_headers_available() {
+    local directory
+    local -a directories=()
+    IFS=: read -r -a directories <<< "${CPATH:-}"
+    for directory in "${directories[@]}" /usr/include; do
+        [[ -n "$directory" && -r "$directory/vulkan/vulkan.h" ]] && return 0
+    done
+    return 1
+}
+
+# cmake (~100 MiB with its libraries) and vulkan-headers (~40 MiB) are build-only
+# tools that do not fit the SteamOS rootfs. When absent they are unpacked from
+# signed packages for this build into a root-only directory under /var/tmp.
+ensure_private_build_tools() {
+    local -a packages=()
+    command -v cmake >/dev/null 2>&1 || packages+=(cmake)
+    vulkan_headers_available || packages+=(vulkan-headers)
+    [[ ${#packages[@]} -gt 0 ]] || return 0
+    for command in pacman pacman-conf pacman-key bsdtar; do
+        command -v "$command" >/dev/null 2>&1 \
+            || die "$command is required to unpack the signed source-build tools."
+    done
+    PRIVATE_TOOLS_DIR=$(mktemp -d "${BC250_PRIVATE_TOOLS_PARENT:-/var/tmp}/bc250-video-codec-tools.XXXXXX") \
+        || die "Could not create a private build-tools directory."
+    [[ "$PRIVATE_TOOLS_DIR" != *"'"* ]] || die "Unsupported private build-tools path: $PRIVATE_TOOLS_DIR"
+    private_signed_packages "$PRIVATE_TOOLS_DIR" --deps "${packages[@]}"
+    if [[ " ${packages[*]} " == *" cmake "* ]]; then
+        [[ -x "$PRIVATE_TOOLS_DIR/usr/bin/cmake" ]] \
+            || die "Private SteamOS packages did not provide cmake."
+        mkdir -m 0755 "$PRIVATE_TOOLS_DIR/bin"
+        printf '%s\n' '#!/bin/sh' \
+            "LD_LIBRARY_PATH='$PRIVATE_TOOLS_DIR/usr/lib'\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" \
+            'export LD_LIBRARY_PATH' \
+            "exec '$PRIVATE_TOOLS_DIR/usr/bin/cmake' \"\$@\"" \
+            > "$PRIVATE_TOOLS_DIR/bin/cmake"
+        chmod 0755 "$PRIVATE_TOOLS_DIR/bin/cmake"
+        export PATH="$PRIVATE_TOOLS_DIR/bin:$PATH"
+        cmake --version >/dev/null || die "Private cmake does not run."
+    fi
+    if [[ " ${packages[*]} " == *" vulkan-headers "* ]]; then
+        [[ -r "$PRIVATE_TOOLS_DIR/usr/include/vulkan/vulkan.h" ]] \
+            || die "Private SteamOS packages did not provide the Vulkan headers."
+        # gcc honours CPATH; CMake's FindVulkan searches CMAKE_PREFIX_PATH.
+        export CPATH="$PRIVATE_TOOLS_DIR/usr/include${CPATH:+:$CPATH}"
+        export CMAKE_PREFIX_PATH="$PRIVATE_TOOLS_DIR/usr${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+    fi
+}
+
 missing_build_prerequisites() {
     local command package
     for command in cmake ffmpeg gcc make pkg-config glslangValidator vainfo; do
@@ -642,7 +763,7 @@ missing_build_prerequisites() {
     [[ -r /usr/include/va/va.h ]] || echo "header:/usr/include/va/va.h"
     [[ -r /usr/include/xf86drm.h ]] || echo "header:/usr/include/xf86drm.h"
     [[ -r /usr/include/linux/types.h ]] || echo "header:/usr/include/linux/types.h"
-    [[ -r /usr/include/vulkan/vulkan.h ]] || echo "header:/usr/include/vulkan/vulkan.h"
+    vulkan_headers_available || echo "header:vulkan/vulkan.h"
     if command -v gcc >/dev/null 2>&1 \
         && command -v pkg-config >/dev/null 2>&1 \
         && pkg-config --exists libva libdrm vulkan 2>/dev/null; then
@@ -737,9 +858,10 @@ install_build_prerequisites() (
     pacman -S --needed --noconfirm base-devel
     # SteamOS can record these packages while omitting development files.
     # Force a signed reinstall instead of trusting pacman's --needed state.
+    # cmake and vulkan-headers come from ensure_private_build_tools instead.
     pacman -S --noconfirm \
-        cmake make gcc binutils glibc linux-api-headers pkgconf libva libdrm ffmpeg \
-        vulkan-headers vulkan-icd-loader glslang libva-utils
+        make gcc binutils glibc linux-api-headers pkgconf libva libdrm ffmpeg \
+        vulkan-icd-loader glslang libva-utils
     if [[ $readonly_was_enabled -eq 1 ]]; then
         steamos-readonly enable
         readonly_was_enabled=0
@@ -784,6 +906,7 @@ install_32bit_build_prerequisites() (
 
 ensure_build_prerequisites() {
     local missing
+    ensure_private_build_tools
     if ! build_prerequisites_ready; then
         missing=$(missing_build_prerequisites)
         printf '%s\n' "$missing" | sed 's/^/[bc250-video-codec] Missing prerequisite: /'

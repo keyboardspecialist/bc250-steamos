@@ -114,6 +114,9 @@ modules:
 		fi; \
 	fi; \
 	$(MAKE) -C "$(KDIR)" M="$(PWD)" ARCH="$(ARCH)" CROSS_COMPILE="$(CROSS_COMPILE)" $(KBUILD_EXTRA_ARGS) $(BTF_OVERRIDE) $$modpost_warn modules
+	@# Debug info is ~30 of the ~32 MiB these modules occupy in the nearly full
+	@# SteamOS rootfs. Drop it exactly as INSTALL_MOD_STRIP=1 would (BTF stays).
+	$(CROSS_COMPILE)strip --strip-debug aic_load_fw/aic_load_fw.ko aic8800_fdrv/aic8800_fdrv.ko aic_zlp_quirk/aic_zlp_quirk.ko
 
 # SteamOS: fetch the headers package that exactly matches the running kernel
 # from Valve's package archive and unpack it next to the sources. This avoids

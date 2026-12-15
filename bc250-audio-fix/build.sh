@@ -140,8 +140,12 @@ if [ "$PREPARE_ONLY" = 0 ] && [ ! -f "$FULL_BUILD_REQUIRED" ] \
     echo "Exact kernel release, config and symbol table verified: $REL"
 else
     if [ "$RUST_CONFIGURED" = 1 ]; then
-        step "restore Rust build prerequisites"
-        "$HERE/ensure-build-prereqs.sh" --rust
+        # The channel's Rust/LLVM toolchain (~700 MiB) is extracted into
+        # rust-deps/ on /home; installing it with pacman overflows the rootfs.
+        step "private Rust toolchain into rust-deps/"
+        bash "$HERE/fetch-build-deps.sh" --rust
+        # shellcheck source=bc250-audio-fix/rust-env.sh
+        source "$HERE/rust-env.sh"
         make rustavailable \
             || die "Rust toolchain cannot build the running kernel configuration"
     fi
