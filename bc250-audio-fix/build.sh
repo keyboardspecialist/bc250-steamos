@@ -84,18 +84,23 @@ if [ -d "$TREE/.git" ]; then
 else
     echo "already parked: $PARKED"
 fi
+# GITDIR may have pointed at the live $TREE/.git, which no longer exists.
+GITDIR=$PARKED
+[ -d "$GITDIR" ] || die "parked git dir missing after park: $GITDIR"
 echo "-g$SHA" > "$TREE/localversion.30-scm"
 
 FULL_BUILD_REQUIRED=$TREE/.bc250-full-build-required
 FULL_BUILD_STAMP=$TREE/.bc250-full-build-stamp
 FULL_BUILD_PROGRESS=$TREE/.bc250-full-build-in-progress
 if [ -f "$FULL_BUILD_REQUIRED" ]; then
-    if ! git --git-dir="$GITDIR" --work-tree="$TREE" diff --quiet HEAD -- . \
+    # -C "$TREE" so the "." pathspec is the tree, not the caller's cwd.
+    TREE_GIT=(git -C "$TREE" --git-dir="$GITDIR" --work-tree="$TREE")
+    if ! "${TREE_GIT[@]}" diff --quiet HEAD -- . \
         && [ "$TREE" != "$HERE/valve-kernel" ] \
         && [ ! -f "$TREE/.bc250-managed-tree" ]; then
         die "$TREE has tracked changes and is not a toolkit-managed tree; refusing to discard them for the full build"
     fi
-    git --git-dir="$GITDIR" --work-tree="$TREE" checkout -qf "$FULLSHA"
+    "${TREE_GIT[@]}" checkout -qf "$FULLSHA"
 fi
 
 cd "$TREE"
