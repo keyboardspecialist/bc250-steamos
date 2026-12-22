@@ -20,6 +20,9 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 REL=$(uname -r)
+# Every CPU the scheduler allows. Plain nproc also obeys OMP_NUM_THREADS, which
+# the video-codec feature sets to 2 system-wide for its encoder threads.
+BUILD_JOBS=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)
 
 die()  { echo "FATAL: $*" >&2; exit 1; }
 die_tree_drift() { echo "FATAL: $*" >&2; exit 75; }
@@ -243,11 +246,8 @@ if [ -f "$FULL_BUILD_REQUIRED" ]; then
         [ "$FREE_KB" -ge "$((MIN_GB * 1024 * 1024))" ] \
             || die "full kernel build needs about ${MIN_GB} GiB free (override with FULL_BUILD_MIN_FREE_GB)"
 
-        JOBS=${FULL_BUILD_JOBS:-$(nproc)}
+        JOBS=${FULL_BUILD_JOBS:-$BUILD_JOBS}
         [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || die "FULL_BUILD_JOBS must be a positive integer"
-        if [ -z "${FULL_BUILD_JOBS:-}" ] && [ "$JOBS" -gt 8 ]; then
-            JOBS=8
-        fi
 
         if [ -s "$FULL_BUILD_PROGRESS" ] \
             && [ "$(cat "$FULL_BUILD_PROGRESS")" = "$FINGERPRINT" ]; then
@@ -283,7 +283,7 @@ fi
 
 if [ "$PREPARE_ONLY" = 1 ]; then
     step "modules_prepare + config re-verify"
-    make -j"$(nproc)" modules_prepare
+    make -j"$BUILD_JOBS" modules_prepare
     grep -q '^#define CONFIG_SCHED_CLASS_EXT 1' include/generated/autoconf.h \
         || die "CONFIG_SCHED_CLASS_EXT missing from autoconf.h after modules_prepare"
     grep -qF "\"$REL\"" include/generated/utsrelease.h \
@@ -498,13 +498,19 @@ fetch_gfx1013_patch() {
 }
 
 apply_gfx1013_patch() {
-    local name=$1 label=$2 marker=$3 source_file=$4 patch_file=$GFX1013_CACHE/$1
+    local name=$1 label=$2 marker=$3 source_file=$4 rebased=${5:-} patch_file=$GFX1013_CACHE/$1
     if grep -qF "$marker" "$source_file"; then
         echo "$label already applied"
     elif patch -p1 --dry-run -s -f < "$patch_file" >/dev/null 2>&1; then
         patch -p1 -s < "$patch_file"
         rm -f "$source_file.orig"
         echo "$label applied"
+    elif [ -n "$rebased" ] \
+        && patch -p1 --dry-run --fuzz=0 -s -f < "$rebased" >/dev/null 2>&1; then
+        # Same change, rebased onto newer Valve context; exact match only.
+        patch -p1 --fuzz=0 -s < "$rebased"
+        rm -f "$source_file.orig"
+        echo "$label applied ($(basename "$rebased"))"
     else
         die_tree_drift "$label neither applies nor reverses cleanly — tree has drifted"
     fi
@@ -528,7 +534,8 @@ apply_gfx1013_patch 0001-gfx1013-mmio-pasid-route.patch \
     drivers/gpu/drm/amd/amdgpu/gmc_v10_0.c
 apply_gfx1013_patch 0002-gfx1013-compute-gfxoff-guard.patch \
     "GFX1013 compute GFXOFF guard" "GFX1013 COMPUTE_GFXOFF_GUARD" \
-    drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c
+    drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c \
+    "$HERE/bc250-gfx1013-compute-gfxoff-guard-7.3.9.patch"
 apply_gfx1013_patch 0003-gfx1013-scoped-pasid-type0.patch \
     "GFX1013 scoped PASID invalidation" "PASID-only CPU type-0 invalidation" \
     drivers/gpu/drm/amd/amdgpu/gmc_v10_0.c
@@ -612,7 +619,7 @@ fi
 
 step "modules_prepare + config re-verify (runbook step 7)"
 if [ "$KBUILD_TREE" = "$TREE" ]; then
-    make -j"$(nproc)" modules_prepare
+    make -j"$BUILD_JOBS" modules_prepare
 fi
 grep -q '^#define CONFIG_SCHED_CLASS_EXT 1' "$KBUILD_TREE/include/generated/autoconf.h" \
     || die "CONFIG_SCHED_CLASS_EXT missing from autoconf.h after modules_prepare — syncconfig rewrote the config behind your back; check pahole"
@@ -624,7 +631,7 @@ step "build amdgpu (runbook step 7)"
 # unconditional clean: syncconfig can regenerate auto.conf without touching
 # the include/config/ stamp files, so stale objects would NOT rebuild (README)
 make -C "$KBUILD_TREE" M="$MODULE_DIR" clean
-make -C "$KBUILD_TREE" -j"$(nproc)" M="$MODULE_DIR" modules
+make -C "$KBUILD_TREE" -j"$BUILD_JOBS" M="$MODULE_DIR" modules
 KO=drivers/gpu/drm/amd/amdgpu/amdgpu.ko
 [ -f "$KO" ] || die "build produced no $KO"
 

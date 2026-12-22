@@ -122,6 +122,111 @@ class HeaderFetchTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("invalid-repository", result.stderr)
 
+    def publish_build(self, repo, builddate):
+        package_dir = self.root / "mirror" / repo / "os/x86_64"
+        package_dir.mkdir(parents=True, exist_ok=True)
+        payload = self.root / f"payload-{repo}-{builddate}"
+        (payload / "usr").mkdir(parents=True)
+        (payload / ".PKGINFO").write_text(
+            f"pkgbase = linux-neptune-616\nbuilddate = {builddate}\n", encoding="ascii"
+        )
+        subprocess.run(
+            ["tar", "--zstd", "-cf", str(package_dir / PACKAGE), "-C", str(payload), ".PKGINFO", "usr"],
+            check=True,
+        )
+        return package_dir / PACKAGE
+
+    def install_kernel(self, builddate):
+        version = PACKAGE.removeprefix("linux-neptune-616-headers-").removesuffix("-x86_64.pkg.tar.zst")
+        desc = self.root / "pacmandb/local" / f"linux-neptune-616-{version}" / "desc"
+        desc.parent.mkdir(parents=True)
+        desc.write_text(
+            f"%NAME%\nlinux-neptune-616\n\n%VERSION%\n{version}\n\n"
+            f"%BASE%\nlinux-neptune-616\n\n%BUILDDATE%\n{builddate}\n\n",
+            encoding="ascii",
+        )
+        return self.root / "pacmandb"
+
+    def run_build_matched_fetch(self, destination, **env):
+        return subprocess.run(
+            ["bash", str(FETCHER), PACKAGE, str(destination)],
+            env={
+                **os.environ,
+                "MIRROR": self.mirror,
+                "PACMAN_DBPATH": str(self.install_kernel(200)),
+                "STEAMOS_HOST_REPOS": "",
+                **env,
+            },
+            capture_output=True,
+            text=True,
+        )
+
+    def test_fetcher_skips_same_named_build_that_differs_from_installed_kernel(self):
+        self.publish_build("jupiter-main", 100)
+        self.publish_build("jupiter-3.9", 200)
+        destination = self.root / "download" / PACKAGE
+
+        result = self.run_build_matched_fetch(destination)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("jupiter-main carries a different build", result.stderr)
+        self.assertIn("from jupiter-3.9", result.stdout)
+        pkginfo = subprocess.run(
+            ["tar", "--zstd", "-xOf", str(destination), ".PKGINFO"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        self.assertIn("builddate = 200", pkginfo)
+
+    def test_fetcher_probes_host_channel_before_jupiter_main(self):
+        self.publish_build("jupiter-main", 100)
+        self.publish_build("jupiter-3.9", 200)
+        destination = self.root / "download" / PACKAGE
+
+        result = self.run_build_matched_fetch(destination, STEAMOS_HOST_REPOS="jupiter-3.9")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("from jupiter-3.9", result.stdout)
+        self.assertNotIn("from jupiter-main", result.stdout)
+
+    def test_fetcher_replaces_cached_package_from_a_different_build(self):
+        wrong = self.publish_build("jupiter-main", 100)
+        self.publish_build("jupiter-3.9", 200)
+        destination = self.root / "download" / PACKAGE
+        destination.parent.mkdir()
+        shutil.copy2(wrong, destination)
+
+        result = self.run_build_matched_fetch(destination, STEAMOS_HOST_REPOS="jupiter-3.9")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("is a different build than the installed kernel", result.stderr)
+        self.assertNotIn("Already downloaded", result.stdout)
+        pkginfo = subprocess.run(
+            ["tar", "--zstd", "-xOf", str(destination), ".PKGINFO"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        self.assertIn("builddate = 200", pkginfo)
+
+    def test_fetcher_reuses_cached_package_from_the_installed_build(self):
+        right = self.publish_build("jupiter-3.9", 200)
+        destination = self.root / "download" / PACKAGE
+        destination.parent.mkdir()
+        shutil.copy2(right, destination)
+
+        result = self.run_build_matched_fetch(destination, MIRROR="http://127.0.0.1:9")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Already downloaded", result.stdout)
+
+    def test_fetcher_returns_three_when_only_other_builds_are_published(self):
+        self.publish_build("jupiter-main", 100)
+        destination = self.root / "download" / PACKAGE
+
+        result = self.run_build_matched_fetch(destination)
+
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("matching the installed kernel (builddate 200)", result.stderr)
+        self.assertFalse(destination.exists())
+
     def test_source_fetcher_reports_mismatched_cache_ownership_before_git(self):
         tree = self.root / "foreign-kernel-tree"
         tree.mkdir()

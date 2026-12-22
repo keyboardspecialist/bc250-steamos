@@ -441,7 +441,13 @@ verify_header_package() {
     if [[ -n ${HDR_REPOS:-} ]]; then
         read -r -a repos <<< "$HDR_REPOS"
     else
-        repos=(jupiter-main)
+        # The host's own channel carries the build fetch-steamos-package.sh
+        # accepted; jupiter-main may hold a different build of the same name.
+        while IFS= read -r repo; do
+            [[ "$repo" =~ ^jupiter- && ! "$repo" =~ ^jupiter-(ci-test|staging) ]] \
+                && repos+=("$repo")
+        done < <(pacman-conf --repo-list 2>/dev/null || true)
+        repos+=(jupiter-main)
         index=$(curl --retry 2 --connect-timeout 10 -fsSL "$mirror/") \
             || die "Could not read the SteamOS package index for signature verification."
         discovered=$(grep -oE 'href="jupiter-[^"/]+/"' <<< "$index" \
@@ -527,6 +533,7 @@ log "Building nct6687.ko for $KREL"
 runuser -u "$BUILD_USER" -- make -C "$KDIR" M="$SOURCE_CACHE" \
     "${build_args[@]}" CONFIG_DEBUG_INFO_BTF_MODULES= clean
 runuser -u "$BUILD_USER" -- make -C "$KDIR" M="$SOURCE_CACHE" \
+    -j"$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)" \
     "${build_args[@]}" CONFIG_DEBUG_INFO_BTF_MODULES= modules
 runuser -u "$BUILD_USER" -- bash -c \
     'cd "$1" && sha256sum -c --quiet source.sha256' _ "$SOURCE_CACHE" \

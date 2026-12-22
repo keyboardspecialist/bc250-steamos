@@ -568,7 +568,8 @@ fi
 
 echo "== [4/7] Building driver =="
 runuser -u "$BUILD_USER" -- make -C "$DRV" clean
-runuser -u "$BUILD_USER" -- make -C "$DRV"
+# Plain nproc obeys the video-codec feature's system-wide OMP_NUM_THREADS=2.
+runuser -u "$BUILD_USER" -- make -C "$DRV" -j"$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)"
 for module in "$DRV/aic_load_fw/aic_load_fw.ko" \
               "$DRV/aic8800_fdrv/aic8800_fdrv.ko" \
               "$DRV/aic_zlp_quirk/aic_zlp_quirk.ko"; do

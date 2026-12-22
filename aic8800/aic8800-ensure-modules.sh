@@ -218,7 +218,7 @@ else
 
             log "building modules for $KVER"
             make -C "$DRV" clean || true
-            make -C "$DRV"
+            make -C "$DRV" -j"$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)"
             [ "$(ko_kver "$BUILD_LOADFW_KO")" = "$KVER" ] \
                 || { log "built firmware-loader module does not match $KVER"; exit 1; }
             [ "$(ko_kver "$BUILD_FDRV_KO")" = "$KVER" ] \

@@ -53,6 +53,9 @@ DP_CLOCK_616_PATCH = ROOT / "bc250-audio-fix/bc250-dp-audio-clock-6.16.patch"
 GFX1013_ATTESTATION_PATCH = (
     ROOT / "bc250-audio-fix/bc250-gfx1013-attestation.patch"
 )
+GFX1013_GFXOFF_739_PATCH = (
+    ROOT / "bc250-audio-fix/bc250-gfx1013-compute-gfxoff-guard-7.3.9.patch"
+)
 DCN201_PCON_PATCH = ROOT / "bc250-audio-fix/bc250-dcn201-pcon-hdmi21.patch"
 DCN201_DSC_PATCH = ROOT / "bc250-audio-fix/bc250-dcn201-dsc-enable.patch"
 
@@ -1082,6 +1085,128 @@ int main(void) {
         self.assertIn(".bc250-gfx1013-fix", rollback)
         self.assertIn("amdgpu.gfx1013.attestation", builder)
         self.assertIn("amdgpu.gfx1013.attestation", installer)
+
+    def run_gfxoff_guard_apply(self, function_body):
+        """Run build.sh's apply_gfx1013_patch for 0002 against a fixture."""
+        builder = (ROOT / "bc250-audio-fix/build.sh").read_text(encoding="utf-8")
+        function = re.search(
+            r"^apply_gfx1013_patch\(\) \{\n.*?^\}\n", builder, re.M | re.S
+        ).group(0)
+        call = re.search(
+            r"^apply_gfx1013_patch 0002-gfx1013-compute-gfxoff-guard\.patch.*?\n(?=apply_gfx1013_patch 0003)",
+            builder,
+            re.M | re.S,
+        ).group(0)
+        with tempfile.TemporaryDirectory() as temp:
+            tree = Path(temp) / "tree"
+            source = tree / "drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "/* fixture */\n\n" + function_body + "\n", encoding="utf-8"
+            )
+            cache = Path(temp) / "cache"
+            cache.mkdir()
+            # Stand-in for the pinned upstream patch: never applies here, so
+            # the rebased fallback decides the outcome.
+            (cache / "0002-gfx1013-compute-gfxoff-guard.patch").write_text(
+                "--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c\n"
+                "+++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c\n"
+                "@@ -1,1 +1,1 @@\n-no such line\n+replacement\n",
+                encoding="utf-8",
+            )
+            script = (
+                "set -euo pipefail\n"
+                'die_tree_drift() { echo "DRIFT: $*" >&2; exit 75; }\n'
+                + function
+                + call
+            )
+            result = subprocess.run(
+                ["bash", "-c", script],
+                cwd=tree,
+                env={
+                    **os.environ,
+                    "HERE": str(ROOT / "bc250-audio-fix"),
+                    "GFX1013_CACHE": str(cache),
+                },
+                capture_output=True,
+                text=True,
+            )
+            return result, source.read_text(encoding="utf-8")
+
+    def test_gfxoff_guard_falls_back_to_valve_739_rebase(self):
+        valve_739 = (
+            "void amdgpu_amdkfd_set_compute_idle(struct amdgpu_device *adev, bool idle)\n"
+            "{\n"
+            "\tenum amd_powergating_state state = idle ? AMD_PG_STATE_GATE : AMD_PG_STATE_UNGATE;\n"
+            "\tif (IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 11 &&\n"
+            "\t    ((adev->mes.kiq_version & AMDGPU_MES_VERSION_MASK) <= 64)) {\n"
+            '\t\tpr_debug("GFXOFF is %s\\n", idle ? "enabled" : "disabled");\n'
+            "\t\tamdgpu_gfx_off_ctrl(adev, idle);\n"
+            "\t} else if ((IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 9) &&\n"
+            "\t\t(adev->flags & AMD_IS_APU)) {\n"
+            "\t}\n"
+            "}\n"
+        )
+
+        result, source = self.run_gfxoff_guard_apply(valve_739)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(GFX1013_GFXOFF_739_PATCH.name, result.stdout)
+        self.assertIn("GFX1013 COMPUTE_GFXOFF_GUARD", source)
+        self.assertIn("bool bc250 = adev->pdev->device == 0x13FE;", source)
+        self.assertIn("<= 64)) || bc250;", source)
+        self.assertNotIn("== 12", source)
+
+    def test_gfxoff_guard_rebase_does_not_apply_to_older_valve_context(self):
+        valve_731 = (
+            "void amdgpu_amdkfd_set_compute_idle(struct amdgpu_device *adev, bool idle)\n"
+            "{\n"
+            "\tenum amd_powergating_state state = idle ? AMD_PG_STATE_GATE : AMD_PG_STATE_UNGATE;\n"
+            "\tif ((IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 11 &&\n"
+            "\t    ((adev->mes.kiq_version & AMDGPU_MES_VERSION_MASK) <= 64)) ||\n"
+            "\t\t(IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 12)) {\n"
+            '\t\tpr_debug("GFXOFF is %s\\n", idle ? "enabled" : "disabled");\n'
+            "\t\tamdgpu_gfx_off_ctrl(adev, idle);\n"
+            "\t}\n"
+            "}\n"
+        )
+
+        result, source = self.run_gfxoff_guard_apply(valve_731)
+
+        self.assertEqual(result.returncode, 75)
+        self.assertIn("DRIFT: GFX1013 compute GFXOFF guard", result.stderr)
+        self.assertNotIn("COMPUTE_GFXOFF_GUARD", source)
+
+    def test_builds_use_every_cpu_despite_video_codec_omp_limit(self):
+        # video-codec exports OMP_NUM_THREADS=2 system-wide, and plain nproc
+        # obeys it, which silently limited every build to two jobs.
+        tracked = subprocess.run(
+            ["git", "ls-files", "*.sh"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        for name in tracked:
+            path = ROOT / name
+            if not path.is_file() or name.startswith("aic8800/src/"):
+                continue
+            for number, line in enumerate(
+                path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+            ):
+                if re.search(r"\bnproc\b", line) and not line.lstrip().startswith("#"):
+                    with self.subTest(file=name, line=number):
+                        self.assertIn("env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc", line)
+
+        builder = (ROOT / "bc250-audio-fix/build.sh").read_text(encoding="utf-8")
+        self.assertIn('JOBS=${FULL_BUILD_JOBS:-$BUILD_JOBS}', builder)
+        self.assertNotIn("JOBS=8", builder)
+        self.assertIn('-j"$BUILD_JOBS" M="$MODULE_DIR" modules', builder)
+        for script in (
+            ROOT / "aic8800/steamdeck-setup.sh",
+            ROOT / "aic8800/aic8800-ensure-modules.sh",
+        ):
+            text = script.read_text(encoding="utf-8")
+            self.assertRegex(text, r'make -C "\$DRV" -j"\$\(env -u OMP_NUM_THREADS')
+        fan = FAN_INSTALLER.read_text(encoding="utf-8")
+        self.assertIn('-j"$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)"', fan)
 
     def test_tracked_amdgpu_patches_are_well_formed(self):
         tracked = subprocess.run(

@@ -141,6 +141,7 @@ override.
 | `bc250-amdgpu-ttm-null-page-guard.patch` | Safely clean up partially populated TTM page vectors |
 | `0001-gfx1013-mmio-pasid-route.patch` | Route GFX1013 PASID invalidation through MMIO |
 | `0002-gfx1013-compute-gfxoff-guard.patch` | Manage GFXOFF across the BC-250 compute lifecycle |
+| `bc250-gfx1013-compute-gfxoff-guard-7.3.9.patch` | The same guard rebased onto Valve 7.3.9+, used only when `0002` does not apply |
 | `0003-gfx1013-scoped-pasid-type0.patch` | Scope type-0 invalidation to the GFX1013 PASID path |
 | `bc250-gfx1013-attestation.patch` | Expose the loaded repair commit as a read-only module parameter |
 | `bc250-kfd-flush-by-runlist-6.16.patch` / `6.18.patch` | Add the opt-in BC-250 KFD HWS runlist TLB flush; 7.2 and 7.3 retain the 6.18 patch API |
@@ -164,6 +165,14 @@ at commit
 and verified by SHA-256 before application. DryhoppedIPA developed the scoped
 V33 kernel repair through direct BC-250 hardware testing. The fetched kernel
 patches are `GPL-2.0-only`; they are not relicensed by this toolkit.
+
+Valve 7.3.9 removed the GC 12 clause from `amdgpu_amdkfd_set_compute_idle()`,
+so upstream `0002` no longer applies there. When it does not apply, the build
+falls back to `bc250-gfx1013-compute-gfxoff-guard-7.3.9.patch` with zero fuzz.
+It is derived from DryhoppedIPA's `0002` (`GPL-2.0-only`), keeps the identical
+BC-250 GFXOFF behaviour and Valve's remaining GC 11 condition, and carries the
+same `COMPUTE_GFXOFF_GUARD` marker the build verifies. The loaded-module
+attestation still reports commit `d3e6dc0`.
 
 ### Runtime Data
 
@@ -307,7 +316,7 @@ cd bc250-audio-fix
 sudo reboot
 ```
 
-Source availability follows the Evlav kernel mirror. Run the command again after the target kernel commit appears in the mirror. When the commit exists but Valve's headers package does not, the full-build fallback runs automatically. Set `FULL_BUILD_JOBS` to control parallelism or `FULL_BUILD_MIN_FREE_GB` to adjust the default 40 GiB free-space guard.
+Source availability follows the Evlav kernel mirror. Run the command again after the target kernel commit appears in the mirror. When the commit exists but Valve's headers package does not, the full-build fallback runs automatically. The build uses every available CPU thread by default; set `FULL_BUILD_JOBS` to lower that or `FULL_BUILD_MIN_FREE_GB` to adjust the default 40 GiB free-space guard.
 
 The complete fallback remains mandatory for the AMDGPU override. AIC8800 may instead use `prepare-kernel.sh --wifi`, which runs `modules_prepare` without `Module.symvers` only when `CONFIG_MODVERSIONS` is explicitly disabled.
 

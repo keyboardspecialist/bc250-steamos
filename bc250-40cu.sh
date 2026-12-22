@@ -566,7 +566,8 @@ cmd_prep() {
           -DUMR_NO_GUI=ON -DUMR_NO_LLVM=ON -DUMR_NO_SERVER=ON
 
     log "Building..."
-    "${cmake[@]}" --build "$BLD" -j"$(nproc)"
+    # Plain nproc obeys the video-codec feature's system-wide OMP_NUM_THREADS=2.
+    "${cmake[@]}" --build "$BLD" -j"$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)"
     log "Installing (binary + ASIC database) to $UMR_PREFIX..."
     "${cmake[@]}" --install "$BLD"
     chown -R root:root "$UMR_PREFIX"
