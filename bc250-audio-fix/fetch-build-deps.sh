@@ -29,8 +29,11 @@ if [ "$PROFILE" = rust ]; then
     # clang-libs carries libclang and its builtin headers; llvm-libs is the
     # libLLVM both link against; lld is rustc's default host linker. The clang
     # driver, compiler-rt and cargo's libraries are not needed for Kbuild.
+    # Arch split libclang into clang-libs with LLVM 23; older channels such as
+    # extra-3.9 (LLVM 22) still ship it inside clang. "a|b" takes the first
+    # name the channel provides.
     DEPS=$HERE/rust-deps
-    DEP_PKGS=(rust rust-src rust-bindgen clang-libs llvm-libs lld)
+    DEP_PKGS=(rust rust-src rust-bindgen 'clang-libs|clang' llvm-libs lld)
     MANIFEST_TAG=bc250-rust-deps-v1
     ENV_SCRIPT=$HERE/rust-env.sh
     ENV_VAR=BC250_RUST_DEPS
@@ -96,16 +99,20 @@ for repo in "${REPOS[@]}"; do
 done
 field() { awk -v key="%$1%" '$0 == key { getline; print }' "$TMPD/desc"; }
 printf '%s\n%s\n%s\n' "$MANIFEST_TAG" "${REPOS[*]}" "$(getconf GNU_LIBC_VERSION)" > "$TMPD/manifest"
-for pkg in "${DEP_PKGS[@]}"; do
+for choice in "${DEP_PKGS[@]}"; do
     ENTRY= REPO=
-    for repo in "${REPOS[@]}"; do
-        ENTRY=$(awk -F/ -v p="$pkg" '$2 == "desc" {
-            n=$1; sub(/-[^-]+-[^-]+$/, "", n)
-            if (n == p && !found) { print $0; found=1 }
-        }' "$TMPD/$repo.entries")
-        [ -z "$ENTRY" ] || { REPO=$repo; break; }
+    IFS='|' read -r -a CANDIDATES <<< "$choice"
+    for pkg in "${CANDIDATES[@]}"; do
+        for repo in "${REPOS[@]}"; do
+            ENTRY=$(awk -F/ -v p="$pkg" '$2 == "desc" {
+                n=$1; sub(/-[^-]+-[^-]+$/, "", n)
+                if (n == p && !found) { print $0; found=1 }
+            }' "$TMPD/$repo.entries")
+            [ -z "$ENTRY" ] || { REPO=$repo; break; }
+        done
+        [ -z "$ENTRY" ] || break
     done
-    [ -n "$ENTRY" ] || die "Package '$pkg' not found in: ${REPOS[*]}"
+    [ -n "$ENTRY" ] || die "Package '${choice//|/ or }' not found in: ${REPOS[*]}"
     tar -xOf "$TMPD/$REPO.db" "$ENTRY" > "$TMPD/desc"
     FILE=$(field FILENAME)
     SHA=$(field SHA256SUM)

@@ -25,6 +25,12 @@ args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
     [[ ${args[i]} == --dbpath ]] && db=${args[i+1]}
 done
+if [[ " $* " != *" -Sy "* ]]; then
+    for arg in "$@"; do
+        [[ " ${MISSING:-} " == *" $arg "* ]] \
+            && { echo "error: target not found: $arg" >&2; exit 1; }
+    done
+fi
 case " $* " in
     *" -Sy "*) mkdir -p "$db/sync" ;;
     *" -Sw "*) exit "${SW_STATUS:-0}" ;;
@@ -70,7 +76,7 @@ class PrivateSignedPackagesTests(unittest.TestCase):
             '[ "$last" = / ] && { echo 4294967295; exit 0; }\n'
             f"exec {shutil.which('stat')} \"$@\"\n",
         )
-        for name in ("libdep", "cmake", "clang", "lld"):
+        for name in ("libdep", "cmake", "clang", "clang-libs", "lld"):
             self.package(name)
         self.target = self.root / "private"
         self.target.mkdir(mode=0o700)
@@ -141,6 +147,28 @@ class PrivateSignedPackagesTests(unittest.TestCase):
         download = next(call for call in self.calls() if " -Sw " in call)
         self.assertTrue(download.endswith("--nodeps --nodeps clang lld"))
 
+    def test_optional_package_is_used_when_the_channel_provides_it(self):
+        result = self.run_helper(str(self.target), "clang", "clang-libs?", "lld")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.target / "usr/bin/clang-libs").exists())
+        download = next(call for call in self.calls() if " -Sw " in call)
+        self.assertTrue(download.endswith("--nodeps --nodeps clang clang-libs lld"))
+
+    def test_optional_package_is_skipped_on_pre_split_channels(self):
+        # extra-3.9 (LLVM 22) ships libclang inside clang; there is no clang-libs.
+        result = self.run_helper(str(self.target), "clang", "clang-libs?", "lld",
+                                 MISSING="clang-libs")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.target / "usr/bin/clang").exists())
+        self.assertFalse((self.target / "usr/bin/clang-libs").exists())
+        download = next(call for call in self.calls() if " -Sw " in call)
+        self.assertTrue(download.endswith("--nodeps --nodeps clang lld"))
+
+    def test_missing_required_package_is_still_fatal(self):
+        result = self.run_helper(str(self.target), "clang", "lld", MISSING="lld")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not download and verify", result.stderr)
+
     def test_refuses_the_root_filesystem(self):
         self.tool("stat", "#!/bin/sh\necho 42\n")
         result = self.run_helper(str(self.target), "clang")
@@ -203,7 +231,7 @@ class RootfsPackageGuardTests(unittest.TestCase):
 
     def test_core_unlock_uses_private_llvm_when_missing(self):
         power = CALLERS[0].read_text(encoding="utf-8")
-        self.assertIn('private_signed_packages "$llvm_dir" clang clang-libs lld llvm-libs', power)
+        self.assertIn('private_signed_packages "$llvm_dir" clang \'clang-libs?\' lld llvm-libs', power)
         self.assertIn("core_unlock_clang -I", power)
         self.assertNotRegex(power, r"(?m)^\s*clang -I")
 

@@ -92,15 +92,18 @@ esac
             self.executable(work / "usr/bin/bindgen",
                             '[ "$1" = --version ] && exit 0\n'
                             '[ -f "$LIBCLANG_PATH/libclang.so" ] || { echo "libclang missing" >&2; exit 1; }\n')
-        elif pkg == "clang-libs" and not broken_libclang:
+        elif pkg in ("clang-libs", "clang") and not broken_libclang:
             (work / "usr/lib").mkdir(parents=True)
             (work / "usr/lib/libclang.so").write_text("synthetic libclang")
 
     def mirror(self, channel, version="1.0", broken_python=False, bad_checksum=False,
-               rust=False, broken_libclang=False):
+               rust=False, broken_libclang=False, presplit_libclang=False):
+        # LLVM <= 22 channels such as the real extra-3.9 ship libclang in clang.
+        rust_packages = tuple("clang" if presplit_libclang and pkg == "clang-libs" else pkg
+                              for pkg in RUST_PACKAGES)
         dbs = {f"extra-{channel}": {}, f"core-{channel}": {}}
-        for pkg in PACKAGES + (RUST_PACKAGES if rust else ()):
-            extra = pkg == "pahole" or pkg in RUST_PACKAGES
+        for pkg in PACKAGES + (rust_packages if rust else ()):
+            extra = pkg == "pahole" or pkg in rust_packages
             repo = f"{'extra' if extra else 'core'}-{channel}"
             entry = f"{pkg}-{version}-1"
             filename = f"{entry}-x86_64.pkg.tar.zst"
@@ -116,7 +119,7 @@ esac
                     body += 'if [ "$1" != --version ]; then echo "GLIBC_2.44 not found" >&2; exit 1; fi\n'
                 body += "exit 0\n"
                 self.executable(work / "usr/bin" / command, body)
-            if pkg in RUST_PACKAGES:
+            if pkg in rust_packages:
                 self.rust_payload(pkg, work, broken_libclang)
             if pkg == "perl":
                 library = work / "usr/lib/perl5/5.44/core_perl/CORE/libperl.so"
@@ -297,6 +300,24 @@ esac
                          list(RUST_PACKAGES))
         self.assertFalse((self.driver / "deps").exists())
         self.assertFalse(any("/core-3.9/rust" in url for url in self.requests))
+
+    def test_rust_toolchain_uses_clang_on_pre_split_channels(self):
+        self.mirror("3.9", rust=True, presplit_libclang=True)
+        result = self.run_fetch("--rust")
+        self.assert_ok(result)
+        rust = self.driver / "rust-deps"
+        self.assertTrue((rust / "usr/lib/libclang.so").exists())
+        manifest = (rust / ".bc250-build-deps").read_text()
+        self.assertIn("clang-1.0-1-x86_64.pkg.tar.zst", manifest)
+        self.assertNotIn("clang-libs", manifest)
+
+    def test_rust_toolchain_without_any_libclang_package_names_both(self):
+        self.mirror("3.9", rust=True)
+        db = self.root / "mirror/extra-3.9/os/x86_64/extra-3.9.db"
+        subprocess.run(["tar", "--delete", "-f", str(db), "clang-libs-1.0-1"], check=True)
+        result = self.run_fetch("--rust")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("'clang-libs or clang' not found", result.stderr)
 
     def test_rust_toolchain_without_libclang_is_never_published(self):
         self.mirror("3.9", rust=True, broken_libclang=True)

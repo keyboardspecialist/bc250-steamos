@@ -84,7 +84,8 @@ ownership/recovery state for manual review.
 
 When SteamOS lacks `clang` or `lld-link`, the build does not install them into
 the nearly full root filesystem. It instead downloads signature-verified
-`clang`, `clang-libs`, `lld`, and `llvm-libs` packages from the active SteamOS
+`clang`, `clang-libs` (LLVM 23+ channels only; older channels such as 3.9 keep
+libclang in `clang`), `lld`, and `llvm-libs` packages from the active SteamOS
 channel, unpacks them (about 425 MiB) into a root-only temporary directory under
 `/var/tmp` on the home partition, and deletes it after the build.
 

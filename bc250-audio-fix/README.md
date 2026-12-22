@@ -30,8 +30,9 @@ temporary space.
 
 When a source build needs to recreate a Rust-enabled kernel configuration
 (including the automatic headerless fallback), `fetch-build-deps.sh --rust`
-extracts `rust`, `rust-src`, `rust-bindgen`, `clang-libs`, `llvm-libs` and
-`lld` from the installed SteamOS channel into a private `rust-deps/` tree before
+extracts `rust`, `rust-src`, `rust-bindgen`, `clang-libs` (or `clang` on
+pre-LLVM-23 channels such as `extra-3.9`, which have no separate `clang-libs`),
+`llvm-libs` and `lld` from the installed SteamOS channel into a private `rust-deps/` tree before
 running Kconfig. That toolchain is about 700 MiB, so it lives beside this script
 on `/home`; it is never installed with pacman, because the SteamOS rootfs has only
 a few hundred MiB free. `rust-env.sh` puts it on `PATH` and checks that rustc

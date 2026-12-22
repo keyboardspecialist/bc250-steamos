@@ -1578,9 +1578,12 @@ def read_regular(path, trusted=False):
             opened = os.fstat(stream.fileno())
             if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
                 raise CurveError(f"File changed while opening: {path}")
+            # Root-owned state is trustworthy to every reader. Requiring the
+            # reader's own euid made unprivileged verification (the toolkit's
+            # `foundation-ready` check) reject state that `sudo` just wrote.
             if trusted and (
                 opened.st_nlink != 1
-                or opened.st_uid != os.geteuid()
+                or opened.st_uid not in (0, os.geteuid())
                 or opened.st_mode & 0o022
             ):
                 raise CurveError(f"File is not trusted: {path}")
@@ -3403,8 +3406,9 @@ core_unlock_secure_boot_disabled() {
 # it afterwards; the packages land in <dir>/usr.
 # Usage: private_signed_packages <dir> [--deps] <package>...
 #   --deps also unpacks the runtime dependencies this system lacks.
+#   A trailing '?' (clang-libs?) skips a package the active channel lacks.
 private_signed_packages() {
-    local dir=$1 resolve=0 db listing file found cache free_kib
+    local dir=$1 resolve=0 db listing file found cache free_kib package
     local -a wanted=() files=() caches=()
     shift
     if [[ "${1:-}" == --deps ]]; then
@@ -3429,10 +3433,18 @@ private_signed_packages() {
     log "Refreshing SteamOS package databases for private $*..."
     pacman --dbpath "$db" -Sy --noconfirm >/dev/null \
         || die "Could not refresh the SteamOS package databases."
-    wanted=("$@")
+    for package in "$@"; do
+        if [[ "$package" == *\? ]]; then
+            package=${package%\?}
+            pacman --dbpath "$db" -Sp --nodeps --nodeps --print-format '%n' \
+                "$package" >/dev/null 2>&1 || continue
+        fi
+        wanted+=("$package")
+    done
+    [[ ${#wanted[@]} -gt 0 ]] || die "None of the private SteamOS packages are available: $*"
     if [[ $resolve -eq 1 ]]; then
-        listing=$(pacman --dbpath "$db" -Sp --print-format '%n' "$@") \
-            || die "Could not resolve the dependencies of: $*"
+        listing=$(pacman --dbpath "$db" -Sp --print-format '%n' "${wanted[@]}") \
+            || die "Could not resolve the dependencies of: ${wanted[*]}"
         mapfile -t wanted <<< "$listing"
     fi
     pacman --dbpath "$db" -Sw --noconfirm --nodeps --nodeps "${wanted[@]}" \
@@ -3492,7 +3504,8 @@ ensure_core_unlock_efi_tools() {
         || die "Could not create a private LLVM directory in $CORE_UNLOCK_LLVM_DIR_PARENT."
     TEMP_DIRS+=("$llvm_dir")
     # Versions come from one database refresh, so clang matches its libraries.
-    private_signed_packages "$llvm_dir" clang clang-libs lld llvm-libs
+    # clang-libs only exists from LLVM 23; older channels keep libclang in clang.
+    private_signed_packages "$llvm_dir" clang 'clang-libs?' lld llvm-libs
     [[ -x "$llvm_dir/usr/bin/clang" && -x "$llvm_dir/usr/bin/lld-link" ]] \
         || die "Private LLVM packages did not provide clang and lld-link."
     CORE_UNLOCK_LLVM_PATH="$llvm_dir/usr/bin"
