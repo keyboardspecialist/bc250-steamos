@@ -137,7 +137,8 @@ class HeaderFetchTests(unittest.TestCase):
         return package_dir / PACKAGE
 
     def install_kernel(self, builddate):
-        version = PACKAGE.removeprefix("linux-neptune-616-headers-").removesuffix("-x86_64.pkg.tar.zst")
+        # Python 3.8 (CI's Decky runtime) has no str.removeprefix.
+        version = PACKAGE[len("linux-neptune-616-headers-") : -len("-x86_64.pkg.tar.zst")]
         desc = self.root / "pacmandb/local" / f"linux-neptune-616-{version}" / "desc"
         desc.parent.mkdir(parents=True)
         desc.write_text(
